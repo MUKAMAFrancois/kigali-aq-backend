@@ -49,7 +49,7 @@ def run_all(cfg: Config, log=print, with_loco=True) -> dict:
     if cfg.truth_segments_file is not None:
         m, truth["segment_effects"] = segment_recovery(prep.passes, pd.read_csv(cfg.truth_segments_file))
     if cfg.truth_file is not None:
-        truth["sensor_vs_true"] = sensor_vs_truth(prep.df, pd.read_csv(cfg.truth_file, usecols=["boot_id", "seq", "pm25_true"]))
+        truth["sensor_vs_true"] = sensor_vs_truth(prep.df, pd.read_csv(cfg.truth_file, usecols=["device_id", "datetime", "pm25_true"]))
     finals = {r["horizon_h"]: fit_final(prep, r["horizon_h"], r["chosen"], r["params"][r["chosen"]],
                                         r["interval_q"].get(r["chosen"])) for r in results}
     card = save_artifacts(cfg.out_dir, cfg, prep, results, finals, metrics, loco, truth, cfg.segments_file)

@@ -129,7 +129,7 @@ def main(argv=None) -> int:
     work = Path(tempfile.mkdtemp(prefix="aq-retrain-"))
     data_dir, out_dir = work / "data", work / "artifacts"
     data_dir.mkdir()
-    raw.to_csv(data_dir / "sensor_readings_v2.csv", index=False)             # snapshot of the training data
+    raw.to_csv(data_dir / "air_quality_readings.csv", index=False)             # snapshot of the training data
     shutil.copy(settings.local_artifacts / "segments.csv", data_dir / "segments.csv")
 
     cfg = Config(data_dir=data_dir, out_dir=out_dir)
@@ -172,7 +172,7 @@ def main(argv=None) -> int:
            "n_readings": int(len(raw)), "n_passes": int(len(prep.passes)), "storage_path": version,
            "metrics": {"horizons_h": list(cfg.horizons_h), "challenger": {str(h): v for h, v in chal.items()},
                        "champion": {str(h): v for h, v in champ_rmse.items()}, "champion_version": champ_version,
-                       "splits": splits, "data_sha256": file_sha256(data_dir / "sensor_readings_v2.csv")},
+                       "splits": splits, "data_sha256": file_sha256(data_dir / "air_quality_readings.csv")},
            "decision": why, "git_sha": git_sha()}
     md = summary_md(row, chal, champ_rmse, splits)
     print("\n" + md + "\n", flush=True)

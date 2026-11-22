@@ -13,16 +13,10 @@ import httpx
 import numpy as np
 import pandas as pd
 
-from aqml.data import BOOL_COLS
+from aqml.data import READING_COLUMNS, prepare_readings
 
 PAGE = 1000
-READING_COLUMNS = [
-    "received_at", "device_id", "fw_version", "boot_id", "seq", "uptime_s", "sampled_at", "time_source",
-    "gps_fix", "lat", "lon", "alt_m", "speed_kmh", "sats", "hdop", "pm1", "pm25", "pm10", "pms_frames",
-    "pms_ok", "temp_c", "rh_pct", "pressure_hpa", "bme_ok", "co_ppm", "nh3_ppm", "no2_ppm", "so2_ppm",
-    "co2_ppm", "co_raw", "nh3_raw", "no2_raw", "so2_raw", "co2_raw", "gas_warm", "gas_fault_mask", "csq",
-    "queue_len", "dropped_total",
-]
+READINGS_TABLE = "air_quality_readings"
 
 
 def iso(t) -> str:
@@ -30,16 +24,9 @@ def iso(t) -> str:
 
 
 def normalise_readings(df: pd.DataFrame) -> pd.DataFrame:
-    """Same dtypes whatever the source: UTC timestamps, boolean flags, numeric values."""
-    df = df.copy()
-    for c in READING_COLUMNS:
-        if c not in df:
-            df[c] = np.nan
-    for c in ("received_at", "sampled_at"):
-        df[c] = pd.to_datetime(df[c], utc=True, format="mixed", errors="coerce")
-    for c in BOOL_COLS:
-        df[c] = df[c].map(lambda v: str(v).strip().lower() in ("true", "1", "t")).astype(bool)
-    return df[READING_COLUMNS]
+    """Same dtypes whatever the source: UTC timestamps on the 30 s grid, numeric values,
+    plus the pipeline's `event_time` alias."""
+    return prepare_readings(df)[READING_COLUMNS + ["event_time"]]
 
 
 class SupabaseError(RuntimeError):
@@ -101,17 +88,17 @@ class SupabaseStore:
 
     def fetch_readings(self, device_ids, start=None, end=None, limit=None, newest_first=False) -> pd.DataFrame:
         params = {"select": ",".join(READING_COLUMNS), "device_id": f"in.({','.join(device_ids)})",
-                  "order": f"received_at.{'desc' if newest_first else 'asc'}"}
+                  "order": f"datetime.{'desc' if newest_first else 'asc'}"}
         cond = []
         if start is not None:
-            cond.append(f"received_at.gte.{iso(start)}")
+            cond.append(f"datetime.gte.{iso(start)}")
         if end is not None:
-            cond.append(f"received_at.lte.{iso(end)}")
+            cond.append(f"datetime.lte.{iso(end)}")
         if cond:
             params["and"] = f"({','.join(cond)})"
-        rows = self._select("sensor_readings_v2", params, limit)
+        rows = self._select(READINGS_TABLE, params, limit)
         df = normalise_readings(pd.DataFrame(rows, columns=READING_COLUMNS))
-        return df.sort_values("received_at").reset_index(drop=True)
+        return df.sort_values("datetime").reset_index(drop=True)
 
     def insert_rows(self, table: str, rows: list[dict], on_conflict: str | None = None, ignore_duplicates=True):
         if not rows:
@@ -123,8 +110,11 @@ class SupabaseStore:
         check(r)
 
     def insert_readings(self, rows):
+        # (device_id, datetime) is the primary key, and resolution=ignore-duplicates means
+        # the first write wins. Sensor values are immutable, so a retried POST must never
+        # overwrite a row that already landed.
         for i in range(0, len(rows), 500):
-            self.insert_rows("sensor_readings_v2", rows[i:i + 500], on_conflict="device_id,boot_id,seq")
+            self.insert_rows(READINGS_TABLE, rows[i:i + 500], on_conflict="device_id,datetime")
 
     def insert_predictions(self, rows):
         self.insert_rows("air_quality_predictions", rows, on_conflict="device_id,generated_at,horizon_h")
@@ -185,20 +175,18 @@ class CsvStore:
     def fetch_readings(self, device_ids, start=None, end=None, limit=None, newest_first=False) -> pd.DataFrame:
         d = self.readings[self.readings["device_id"].isin(device_ids)]
         if start is not None:
-            d = d[d["received_at"] >= pd.Timestamp(start)]
+            d = d[d["datetime"] >= pd.Timestamp(start)]
         if end is not None:
-            d = d[d["received_at"] <= pd.Timestamp(end)]
-        d = d.sort_values("received_at", ascending=not newest_first)
+            d = d[d["datetime"] <= pd.Timestamp(end)]
+        d = d.sort_values("datetime", ascending=not newest_first)
         if limit is not None:
             d = d.head(limit)
-        return d.sort_values("received_at").reset_index(drop=True)
+        return d.sort_values("datetime").reset_index(drop=True)
 
     def insert_readings(self, rows):
         new = normalise_readings(pd.DataFrame(rows))
-        if new["received_at"].isna().any():
-            new.loc[new["received_at"].isna(), "received_at"] = pd.Timestamp.now(tz="UTC")
         both = pd.concat([self.readings, new], ignore_index=True)
-        self.readings = both.drop_duplicates(["device_id", "boot_id", "seq"], keep="first").reset_index(drop=True)
+        self.readings = both.drop_duplicates(["device_id", "datetime"], keep="first").reset_index(drop=True)
 
     def insert_predictions(self, rows):
         new = pd.DataFrame([clean_json(r) for r in rows])

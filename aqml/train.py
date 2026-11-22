@@ -39,10 +39,10 @@ class Prepared:
 def prepare(cfg: Config, readings: pd.DataFrame | None = None) -> Prepared:
     raw = readings if readings is not None else load_readings(cfg.readings_file)
     index = SegmentIndex(load_segments(cfg.segments_file))
-    df, rep = run_qc(raw, cfg)
+    df, rep = run_qc(raw, cfg, bbox=index.bbox(cfg.gps_bbox_margin_deg))
     df = snap_readings(df, index, cfg.snap_max_m)
     rep["on_route_rows"] = int((df["pm_valid"] & df["on_route"]).sum())
-    passes = build_passes(df, cfg.timezone)
+    passes = build_passes(df, cfg.timezone, cfg.gap_break_s)
     passes["split"] = split_passes(passes, cfg)
     rep["passes"] = int(len(passes))
     rep["passes_by_split"] = passes["split"].value_counts().to_dict()

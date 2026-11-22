@@ -2,7 +2,7 @@
 
     from aqml.predict import Forecaster
     fc = Forecaster.load("artifacts")
-    table = fc.forecast(readings_df, lat=-1.95, lon=30.06)   # readings in sensor_readings_v2 format
+    table = fc.forecast(readings_df, lat=-1.95, lon=30.06)   # readings in air_quality_readings format
 
 Forecasts for any coordinates (nearest road segment is used for place features); without
 lat/lon, the device's latest valid GPS position is used. Forecasts whose target time falls
@@ -56,7 +56,7 @@ class Forecaster:
 
     def forecast(self, readings: pd.DataFrame, lat: float | None = None, lon: float | None = None,
                  now: pd.Timestamp | None = None, horizons=None) -> pd.DataFrame:
-        df, _ = run_qc(readings, self.cfg)
+        df, _ = run_qc(readings, self.cfg, bbox=self.index.bbox(self.cfg.gps_bbox_margin_deg))
         now = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now).tz_convert("UTC")
         df = df[df["event_time"] <= now]
         df = snap_readings(df, self.index, self.cfg.snap_max_m)
@@ -64,8 +64,8 @@ class Forecaster:
             g = df[df["gps_valid"]]
             if g.empty:
                 raise ValueError("no valid GPS position in the readings; pass lat and lon")
-            lat, lon = float(g["lat"].iloc[-1]), float(g["lon"].iloc[-1])
-        ctx = Context(df, build_passes(df, self.cfg.timezone))
+            lat, lon = float(g["latitude"].iloc[-1]), float(g["longitude"].iloc[-1])
+        ctx = Context(df, build_passes(df, self.cfg.timezone, self.cfg.gap_break_s))
         h0, h1 = self.card.get("observed_hours_local", [8, 21])
         rows = []
         for h in (horizons or self.horizons):
@@ -98,11 +98,11 @@ class Forecaster:
 
     def forecast_segments(self, readings: pd.DataFrame, horizon: int, now=None) -> pd.DataFrame:
         """Forecast for every road segment (for the map), using the device's recent readings."""
-        df, _ = run_qc(readings, self.cfg)
+        df, _ = run_qc(readings, self.cfg, bbox=self.index.bbox(self.cfg.gps_bbox_margin_deg))
         now = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now).tz_convert("UTC")
         df = df[df["event_time"] <= now]
         df = snap_readings(df, self.index, self.cfg.snap_max_m)
-        ctx = Context(df, build_passes(df, self.cfg.timezone))
+        ctx = Context(df, build_passes(df, self.cfg.timezone, self.cfg.gap_break_s))
         seg = self.index.seg
         target = now + pd.Timedelta(hours=int(horizon))
         X = build_features(ctx, self.encodings, self.index, target_utc=[target] * len(seg), cutoff_utc=[now] * len(seg),

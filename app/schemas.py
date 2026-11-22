@@ -45,7 +45,7 @@ class DeviceStatus(Location):
 
 
 class Reading(Open):
-    sampled_at: str
+    datetime: str
     pm25: Optional[float] = None
     pm10: Optional[float] = None
 
@@ -137,13 +137,20 @@ class TopSegments(Open):
 
 
 class SystemHealth(Open):
+    """Reliability read off the data itself: the device reports no signal strength,
+    queue depth or sensor flags any more, so completeness of the 30 s series is the
+    evidence. Gaps longer than the idle threshold are excluded, because a long outage
+    and the rider stopping are indistinguishable without a field log."""
     device_id: str
     freshness_s: Optional[float]
-    csq: Optional[int] = None
-    csq_series: list[dict]
-    queue_len: Optional[int] = None
-    dropped_total: Optional[int] = None
-    gps_fix_rate: Optional[float] = None
+    completeness_pct: Optional[float] = None
+    expected_rows: int = 0
+    observed_rows: int = 0
+    gap_count: int = 0
+    missing_rows: int = 0
+    longest_gap_s: Optional[float] = None
+    completeness_series: list[dict]
+    gps_valid_rate: Optional[float] = None
     flags_last_hour: dict
     api_version: str
     model_version: str

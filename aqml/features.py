@@ -52,12 +52,20 @@ def hour_band(hour) -> np.ndarray:
 
 
 # ----------------------------------------------------------------------------------- passes
-def build_passes(df: pd.DataFrame, tz: str) -> pd.DataFrame:
-    r = df[df["pm_valid"] & df["on_route"]].sort_values(["boot_id", "event_time"])
-    new = (r["segment_id"] != r["segment_id"].shift()) | (r["boot_id"] != r["boot_id"].shift())
+def build_passes(df: pd.DataFrame, tz: str, gap_break_s: float = 90.0) -> pd.DataFrame:
+    r = df[df["pm_valid"] & df["on_route"]].sort_values(["device_id", "event_time"])
+    # A pass ends when the segment changes, the device changes, or the readings stop for
+    # longer than one missing sample. The gap test is computed on the *filtered* rows, so a
+    # stretch dropped for invalid PM or for being off-route also ends the pass -- under the
+    # old boot_id rule a ten-minute hole inside one segment silently merged into one pass.
+    gap = r.groupby("device_id", observed=True)["event_time"].diff().dt.total_seconds()
+    new = ((r["segment_id"] != r["segment_id"].shift())
+           | (r["device_id"] != r["device_id"].shift())
+           | (r["session_id"] != r["session_id"].shift())
+           | (gap > gap_break_s))
     r = r.assign(pass_no=new.cumsum())
     p = r.groupby("pass_no").agg(
-        boot_id=("boot_id", "first"), device_id=("device_id", "first"),
+        session_id=("session_id", "first"), run_id=("run_id", "first"), device_id=("device_id", "first"),
         segment_id=("segment_id", "first"), corridor_id=("corridor_id", "first"),
         time=("event_time", lambda s: s.min() + (s.max() - s.min()) / 2),
         pm25=("pm25", "mean"), n=("pm25", "size"),
@@ -147,7 +155,7 @@ class Context:
         self.cs = np.concatenate([[0.0], np.cumsum(self.y)])
         w = df[df["weather_valid"]].sort_values("event_time")
         self.wt = unix_seconds(w["event_time"])
-        self.temp, self.rh = w["temp_c"].to_numpy(float), w["rh_pct"].to_numpy(float)
+        self.temp, self.rh = w["temperature"].to_numpy(float), w["humidity"].to_numpy(float)
         self.pass_t, self.pass_y = {}, {}
         for s, g in passes.sort_values("time").groupby("segment_id"):
             self.pass_t[s] = unix_seconds(g["time"])

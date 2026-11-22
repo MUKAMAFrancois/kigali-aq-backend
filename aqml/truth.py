@@ -9,11 +9,16 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .data import quantise
+
 
 def segment_recovery(passes: pd.DataFrame, truth_segments: pd.DataFrame, min_passes: int = 5) -> tuple[pd.DataFrame, dict]:
     p = passes.copy()
     p["lr"] = np.log(p["pm25"].clip(lower=0.1))
-    p["resid"] = p["lr"] - p.groupby("boot_id")["lr"].transform("mean")    # relative to the session
+    # Centre on the *run* (a stretch broken only by 30-min idles), not the 90 s session.
+    # A session can be two minutes long, and centring inside one of those would remove the
+    # between-segment signal this function exists to recover.
+    p["resid"] = p["lr"] - p.groupby("run_id")["lr"].transform("mean")
     est = p.groupby(["corridor_id", "segment_id"])["resid"].agg(["mean", "size"]).reset_index()
     est = est[est["size"] >= min_passes]
     t = truth_segments[["segment_id", "log_offset"]]
@@ -31,7 +36,17 @@ def segment_recovery(passes: pd.DataFrame, truth_segments: pd.DataFrame, min_pas
 
 
 def sensor_vs_truth(readings: pd.DataFrame, truth: pd.DataFrame) -> dict:
-    m = readings[readings["pm_valid"]].merge(truth[["boot_id", "seq", "pm25_true"]], on=["boot_id", "seq"])
+    key = ["device_id", "datetime"]
+    t = truth.copy()
+    t["datetime"] = quantise(pd.to_datetime(t["datetime"], utc=True, format="mixed"))
+    t["device_id"] = t["device_id"].astype("string")
+    valid = readings[readings["pm_valid"]]
+    m = valid.merge(t[key + ["pm25_true"]], on=key)
+    # If the two sides ever quantise differently this merge returns nothing and the
+    # recovery metrics go quietly empty, so fail loudly instead.
+    if len(m) < 0.5 * len(valid):
+        raise ValueError(f"ground-truth join matched only {len(m)} of {len(valid)} valid readings; "
+                         f"check that both sides use the same 30 s grid and device_id")
     ratio = m["pm25"] / m["pm25_true"]
     e = m["pm25"] - m["pm25_true"]
     return {"n": int(len(m)), "median_ratio_measured_to_true": float(ratio.median()),

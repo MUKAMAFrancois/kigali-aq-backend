@@ -26,7 +26,7 @@ class Settings:
     supabase_url: str = field(default_factory=lambda: os.getenv("SUPABASE_URL", "").rstrip("/"))
     supabase_secret_key: str = field(default_factory=lambda: os.getenv("SUPABASE_SECRET_KEY", ""))
     supabase_publishable_key: str = field(default_factory=lambda: os.getenv("SUPABASE_PUBLISHABLE_KEY", ""))
-    csv_path: Path = field(default_factory=lambda: Path(os.getenv("CSV_PATH", str(ROOT / "data" / "sensor_readings_v2.csv"))))
+    csv_path: Path = field(default_factory=lambda: Path(os.getenv("CSV_PATH", str(ROOT / "data" / "air_quality_readings.csv"))))
     local_state_dir: Path = field(default_factory=lambda: Path(os.getenv("LOCAL_STATE_DIR", str(ROOT / ".local_state"))))
     # devices
     device_id: str = field(default_factory=lambda: os.getenv("DEVICE_ID", "DEMO_001"))           # live device on the dashboard

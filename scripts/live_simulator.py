@@ -16,7 +16,6 @@ import argparse
 import json
 import math
 import os
-import secrets
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -77,12 +76,20 @@ class DeviceSimulator:
         enc = json.loads((artifacts / "encodings.json").read_text())
         g = enc["global_mean"]
         self.seg_factor = {k: float(np.clip(v / g, 0.6, 1.8)) for k, v in enc["seg"].items()}
-        self.device_id, self.interval = device_id, interval_s
-        self.boot_id = secrets.token_hex(4)
-        self.seq, self.uptime = 0, 0
+        self.device_id, self.interval, self.corridor = device_id, interval_s, corridor
+        self.uptime = 0
         self.pos = float(self.rng.uniform(0, self.route.length))
         self.direction = 1
-        self.anom, self.csq, self.stop_left = 0.0, 18.0, 0
+        self.anom, self.stop_left = 0.0, 0
+        # a fixed 5% of this corridor's segments have no usable GSM coverage
+        segs = sorted(set(self.route.owner))
+        n_dead = max(1, round(0.05 * len(segs)))
+        self.dead_zones = set(self.rng.choice(segs, size=n_dead, replace=False).tolist())
+
+    def _grid(self, when: datetime) -> datetime:
+        """Snap to the 30 s sampling grid, as the firmware and the database both do."""
+        epoch = when.timestamp()
+        return datetime.fromtimestamp(math.floor(epoch / 30 + 0.5) * 30, tz=timezone.utc)
 
     def _move(self, local: datetime):
         h = local.hour + local.minute / 60
@@ -99,9 +106,13 @@ class DeviceSimulator:
             self.direction *= -1
         return kmh, rush
 
-    def reading(self, when: datetime) -> dict:
-        """One firmware v2 reading taken at `when` (UTC)."""
-        self.seq += 1
+    def reading(self, when: datetime) -> dict | None:
+        """One reading taken at `when` (UTC), or None if the device had no connection.
+
+        Returning None is the point: the device does not buffer, so a sample taken in a
+        dead zone is lost and leaves a real hole in the series, exactly as in the
+        training data. The dashboard's completeness chart is what shows it.
+        """
         self.uptime += self.interval
         local = when.astimezone(KIGALI)
         kmh, rush = self._move(local)
@@ -119,35 +130,30 @@ class DeviceSimulator:
         temp = 16 + 10 * warm ** 1.3 + self.rng.normal(0, 0.4)
         rh = float(np.clip(85 - 35 * warm + self.rng.normal(0, 3), 25, 98))
         gas_ok = self.uptime >= 600                                          # 10-minute warm-up
-        self.csq = float(np.clip(0.8 * self.csq + 0.2 * 18 + self.rng.normal(0, 1.5), 5, 31))
         fix = self.rng.random() > 0.01
         e = self.rng.normal(0, 4, 2)                                         # GPS error, metres
         traffic = pm25_true - level
+
+        # No connection -> no row at all. Dead zones belong to a stretch of road, so the
+        # same segments go missing on every pass, which is what the field device does.
+        if seg in self.dead_zones or self.rng.random() < 0.004:
+            return None
+
         return {
-            "device_id": self.device_id, "fw_version": "2.0.0", "boot_id": self.boot_id, "seq": self.seq,
-            "uptime_s": self.uptime, "sampled_at": when.isoformat(), "time_source": "gps",
-            "gps_fix": fix,
-            "lat": round(lat + e[1] / 111_320, 6) if fix else None,
-            "lon": round(lon + e[0] / (111_320 * math.cos(math.radians(lat))), 6) if fix else None,
-            "alt_m": round(1520 + 40 * math.sin(self.pos / 900), 1) if fix else None,
-            "speed_kmh": round(kmh, 1) if fix else None,
-            "sats": int(self.rng.integers(7, 13)) if fix else int(self.rng.integers(0, 4)),
-            "hdop": round(float(self.rng.uniform(0.8, 1.5)), 2) if fix else None,
-            "pm1": round(pm25 * self.rng.uniform(0.65, 0.78), 1), "pm25": round(pm25, 1),
+            "device_id": self.device_id,
+            "datetime": self._grid(when).isoformat().replace("+00:00", "Z"),
+            "corridor": self.corridor,
+            "latitude": round(lat + e[1] / 111_320, 6) if fix else None,
+            "longitude": round(lon + e[0] / (111_320 * math.cos(math.radians(lat))), 6) if fix else None,
+            "pm25": round(pm25, 1),
             "pm10": round(pm25 / self.rng.uniform(0.82, 0.92), 1),
-            "pms_frames": int(self.rng.integers(27, 31)), "pms_ok": True,
-            "temp_c": round(temp, 2), "rh_pct": round(rh, 2),
-            "pressure_hpa": round(840 + 1.2 * math.cos(2 * math.pi * (h - 10) / 12) + self.rng.normal(0, 0.15), 2),
-            "bme_ok": True,
-            "co_ppm": round(0.3 + 0.03 * max(traffic, 0) + self.rng.normal(0, 0.05), 3) if gas_ok else None,
-            "nh3_ppm": round(0.05 + 0.002 * max(traffic, 0) + abs(self.rng.normal(0, 0.01)), 3) if gas_ok else None,
-            "no2_ppm": round(0.012 + 0.001 * max(traffic, 0) + abs(self.rng.normal(0, 0.003)), 4) if gas_ok else None,
-            "so2_ppm": round(0.4 + self.rng.normal(0, 0.1), 3) if gas_ok else None,
-            "co2_ppm": round(425 + 1.2 * max(traffic, 0) + self.rng.normal(0, 10)) if gas_ok else None,
-            "co_raw": int(self.rng.normal(900, 40)), "nh3_raw": int(self.rng.normal(1300, 40)),
-            "no2_raw": int(self.rng.normal(1500, 40)), "so2_raw": int(self.rng.normal(110, 5)),
-            "co2_raw": int(self.rng.normal(360, 10)), "gas_warm": gas_ok, "gas_fault_mask": 0,
-            "csq": int(round(self.csq)), "queue_len": 0, "dropped_total": 0,
+            "so2": round(0.4 + self.rng.normal(0, 0.1), 3) if gas_ok else None,
+            "co2": round(425 + 1.2 * max(traffic, 0) + self.rng.normal(0, 10)) if gas_ok else None,
+            "co": round(0.3 + 0.03 * max(traffic, 0) + self.rng.normal(0, 0.05), 3) if gas_ok else None,
+            "no2": round(0.012 + 0.001 * max(traffic, 0) + abs(self.rng.normal(0, 0.003)), 4) if gas_ok else None,
+            "temperature": round(temp, 2),
+            "humidity": round(rh, 2),
+            "pressure": round(840 + 1.2 * math.cos(2 * math.pi * (h - 10) / 12) + self.rng.normal(0, 0.15), 2),
         }
 
 
@@ -165,7 +171,7 @@ class SupabaseSink:
         self.queue: list[dict] = []
 
     def _post(self, rows) -> httpx.Response:
-        return self.http.post("/rest/v1/sensor_readings_v2", json=rows)
+        return self.http.post("/rest/v1/air_quality_readings", json=rows)
 
     def _post_batch(self, rows):
         """Insert a batch. If it clashes with rows already stored (409, e.g. a retry after a lost
@@ -185,7 +191,7 @@ class SupabaseSink:
         try:
             while self.queue:
                 # PostgREST needs every object in one request to have the same keys (backfilled rows
-                # carry received_at, live rows let the database set it), so post runs of same-shaped rows
+                # all have the same keys here, but keep the grouping in case that changes)
                 keys = self.queue[0].keys()
                 n = 1
                 while n < min(len(self.queue), 500) and self.queue[n].keys() == keys:
@@ -208,17 +214,15 @@ class CsvSink:
         self.path = Path(path)
 
     def send(self, rows):
-        df = pd.DataFrame(rows)
-        if "received_at" not in df:
-            df["received_at"] = datetime.now(timezone.utc).isoformat()
-        df.to_csv(self.path, mode="a", header=not self.path.exists(), index=False)
+        pd.DataFrame(rows).to_csv(self.path, mode="a", header=not self.path.exists(), index=False)
         return len(rows)
 
 
 class PrintSink:
     def send(self, rows):
         for r in rows:
-            print(json.dumps({k: r[k] for k in ("sampled_at", "lat", "lon", "speed_kmh", "pm25", "pm10", "temp_c", "rh_pct", "gas_warm")}))
+            print(json.dumps({k: r[k] for k in ("datetime", "corridor", "latitude", "longitude",
+                                                "pm25", "pm10", "temperature", "humidity", "co")}))
         return len(rows)
 
 
@@ -237,28 +241,30 @@ def main(argv=None):
     sim = DeviceSimulator(a.corridor, a.device_id, a.interval, a.seed)
     sink = PrintSink() if a.dry_run else CsvSink(a.csv) if a.csv else \
         SupabaseSink(os.getenv("SUPABASE_URL", ""), os.getenv("SUPABASE_PUBLISHABLE_KEY", ""))
-    print(f"Device {a.device_id} on {a.corridor} ({sim.route.length / 1000:.1f} km), boot {sim.boot_id}, "
-          f"every {a.interval} s -> {type(sink).__name__}", flush=True)
+    print(f"Device {a.device_id} on {a.corridor} ({sim.route.length / 1000:.1f} km), "
+          f"{len(sim.dead_zones)} dead-zone segment(s), every {a.interval} s -> {type(sink).__name__}", flush=True)
 
     now = datetime.now(timezone.utc).replace(microsecond=0)
     if a.backfill_min:
         n = int(a.backfill_min * 60 // a.interval)
-        rows = []
-        for k in range(n, 0, -1):
-            t = now - timedelta(seconds=k * a.interval)
-            row = sim.reading(t)
-            row["received_at"] = (t + timedelta(seconds=4)).isoformat()
-            rows.append(row)
-        print(f"  backfilled {sink.send(rows)} readings ({a.backfill_min:.0f} min)", flush=True)
+        rows = [r for k in range(n, 0, -1)
+                if (r := sim.reading(now - timedelta(seconds=k * a.interval))) is not None]
+        print(f"  backfilled {sink.send(rows)} of {n} readings ({a.backfill_min:.0f} min; "
+              f"the rest fell in a dead zone)", flush=True)
 
     end = None if not a.duration_min else time.monotonic() + a.duration_min * 60
     next_t = time.monotonic()
     try:
         while end is None or time.monotonic() < end:
             row = sim.reading(datetime.now(timezone.utc).replace(microsecond=0))
-            sent = sink.send([row])
-            if not a.dry_run:
-                print(f"  {row['sampled_at']}  PM2.5 {row['pm25']:6.1f}  at {row['lat']},{row['lon']}  sent {sent}", flush=True)
+            if row is None:                      # no coverage: the sample is simply lost
+                if not a.dry_run:
+                    print("  (no connection - reading lost, leaving a gap)", flush=True)
+            else:
+                sent = sink.send([row])
+                if not a.dry_run:
+                    print(f"  {row['datetime']}  PM2.5 {row['pm25']:6.1f}  "
+                          f"at {row['latitude']},{row['longitude']}  sent {sent}", flush=True)
             next_t += a.interval
             time.sleep(max(0.0, next_t - time.monotonic()))
     except KeyboardInterrupt:

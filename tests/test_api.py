@@ -18,10 +18,9 @@ def client():
     store = CsvStore(settings.csv_path, settings.local_state_dir)
     sim = DeviceSimulator("C4", "DEMO_001", seed=1)
     now = datetime.now(timezone.utc).replace(microsecond=0)
-    rows = []
-    for k in range(140, 0, -1):                        # last 70 minutes, one reading per 30 s
-        t = now - timedelta(seconds=30 * k)
-        rows.append({**sim.reading(t), "received_at": (t + timedelta(seconds=4)).isoformat()})
+    # last 70 minutes, one reading per 30 s; the simulator drops the ones that fall in a
+    # dead zone, exactly as the device does, so the series has real gaps in it
+    rows = [r for k in range(140, 0, -1) if (r := sim.reading(now - timedelta(seconds=30 * k))) is not None]
     store.insert_readings(rows)
     main.STATE["svc"] = main.build_service(store)
     with TestClient(main.app) as c:
@@ -43,9 +42,12 @@ def test_device_status_on_c4(client):
 
 def test_latest_readings(client):
     rs = client.get("/readings/latest", params={"minutes": 60}).json()["readings"]
-    assert 100 <= len(rs) <= 121
-    t = [pd.Timestamp(r["sampled_at"]) for r in rs]
-    assert t == sorted(t) and {"pm25", "pm10", "temp_c", "csq", "gas_warm"} <= set(rs[0])
+    assert 60 <= len(rs) <= 121                       # some readings lost to dead zones
+    t = [pd.Timestamp(r["datetime"]) for r in rs]
+    assert t == sorted(t)
+    assert {"pm25", "pm10", "temperature", "humidity", "pressure",
+            "so2", "co2", "co", "no2", "corridor"} <= set(rs[0])
+    assert not ({"pm1", "csq", "gas_warm", "queue_len", "boot_id"} & set(rs[0]))
 
 
 def test_segments_with_history(client):
@@ -97,9 +99,18 @@ def test_history(client):
     assert len(client.get("/history/top-segments", params={"limit": 5}).json()["segments"]) == 5
 
 
-def test_system_health(client):
+def test_system_health_reports_completeness(client):
+    """Reliability now comes from the shape of the series, not from device telemetry."""
     h = client.get("/health/system").json()
-    assert h["freshness_s"] < 120 and 0 <= h["csq"] <= 31 and 0.9 <= h["gps_fix_rate"] <= 1
+    assert h["freshness_s"] < 600
+    assert 0 < h["completeness_pct"] <= 100
+    assert h["observed_rows"] <= h["expected_rows"]
+    assert h["missing_rows"] == h["expected_rows"] - h["observed_rows"]
+    assert 0.9 <= h["gps_valid_rate"] <= 1
+    assert h["completeness_series"] and {"time", "completeness"} == set(h["completeness_series"][0])
+    assert set(h["flags_last_hour"]) == {"pm_invalid", "gps_invalid", "weather_invalid"}
+    # the telemetry fields are gone, not merely null
+    assert not ({"csq", "csq_series", "queue_len", "dropped_total", "gps_fix_rate"} & set(h))
 
 
 def test_unknown_device_is_404(client):

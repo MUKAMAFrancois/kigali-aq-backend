@@ -1,7 +1,7 @@
 """Settings for the ML pipeline: where the data is, splits, horizons, model budgets.
 
 Paths are found automatically:
-  * on Kaggle: searches /kaggle/input for sensor_readings_v2.csv and segments.csv,
+  * on Kaggle: searches /kaggle/input for air_quality_readings.csv and segments.csv,
     and writes to /kaggle/working/artifacts;
   * elsewhere: set AQ_DATA_DIR (or pass data_dir), output goes to ./artifacts.
 """
@@ -34,10 +34,36 @@ class Config:
     test_end: str = "2026-11-15"
     seed: int = 42
     snap_max_m: float = 150.0          # reading belongs to a segment if within this distance of its centre
-    gps_max_hdop: float = 5.0
     gps_max_kmh: float = 80.0          # implied speed between fixes above this = GPS jump
-    pm_max: float = 1000.0
     te_smoothing: float = 5.0          # target-encoding pseudo-count (shrinks rare segments to the mean)
+
+    # ---- quality control ----------------------------------------------------------------
+    # The device reports measurements only -- no sensor flags, no device-status columns --
+    # so validity is decided from the values. These bounds are published in
+    # model_card.json["qc"]["thresholds"] so the numbers in the report can be checked
+    # without reading the code.
+    ranges: dict = field(default_factory=lambda: {
+        "pm25":        (0.0, 1000.0),    # exclusive low: a stalled PMS reports 0
+        "pm10":        (0.0, 2000.0),
+        "temperature": (0.0, 50.0),      # Kigali 10-30 C plus enclosure heating; rails sit far outside
+        "humidity":    (5.0, 100.0),     # a BME reading exactly 0 is a failure, not dry air
+        "pressure":    (800.0, 880.0),   # ~840 hPa at 1550 m, NOT sea-level 1013: the sharpest
+                                         # test of a failed BME280 we have left
+        "co":          (0.0, 50.0),
+        "no2":         (0.0, 0.5),
+        "so2":         (0.0, 1.0),       # carries the uncalibrated module's ~+0.4 ppm offset
+        "co2":         (350.0, 5000.0),  # outdoor baseline ~420; below 350 outdoors is a fault
+    })
+    pm_ratio_tol: float = 1.05         # PM2.5 above PM10 by more than this is inverted
+    pm_stuck_n: int = 20               # 20 x 30 s = 10 min of identical PM2.5 means a frozen sensor
+    gps_stuck_n: int = 40              # 40 x 30 s = 20 min of an identical position
+    gps_bbox_margin_deg: float = 0.05  # ~5.5 km around the study corridors
+    # A pass covers a 250 m segment in one to three readings, so a two-sample hole is most
+    # of a pass: break at 90 s, which tolerates one missing sample and breaks on two.
+    gap_break_s: float = 90.0
+    # Matches the longest modelled outage: longer than this counts as "not collecting"
+    # (transit, a break, overnight) rather than as lost data.
+    idle_break_s: float = 1800.0
     rf_grid: list = field(default_factory=lambda: [
         {"n_estimators": 150, "max_depth": 14, "min_samples_leaf": 5, "max_samples": 0.6},
         {"n_estimators": 150, "max_depth": None, "min_samples_leaf": 10, "max_samples": 0.6},
@@ -72,7 +98,7 @@ class Config:
 
     @property
     def readings_file(self) -> Path:
-        return self.path("sensor_readings_v2.csv")
+        return self.path("air_quality_readings.csv")
 
     @property
     def segments_file(self) -> Path:

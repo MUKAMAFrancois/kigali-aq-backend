@@ -2,56 +2,73 @@
 --  Kigali mobile air-quality monitoring — Supabase schema
 --  Run once in Supabase: SQL Editor -> New query -> paste -> Run.
 --  Safe to re-run (IF NOT EXISTS / OR REPLACE everywhere).
+--
+--  Upgrading from the 40-column sensor_readings_v2 table? Run migrate_v3.sql
+--  FIRST, then this file.
 -- =============================================================================
 
 -- ---------------------------------------------------------------------------
--- 1. Device readings (firmware v2 format, one row every 30 s)
+-- 1. Device readings (one row every 30 s)
+--
+--    These are exactly the variables defined in the research proposal. Anything
+--    derived from them -- AQI category, road segment, lags, rolling means,
+--    time-of-day features -- is computed in the pipeline and deliberately NOT
+--    stored, so the table stays a record of what the device measured.
+--
+--    Identity is (device_id, datetime). There is no boot id or sequence number:
+--    the device samples on a 30 s grid, so the timestamp identifies the row.
+--    Re-sending a row is therefore idempotent.
 -- ---------------------------------------------------------------------------
-create table if not exists public.sensor_readings_v2 (
-  id              bigint generated always as identity primary key,
-  received_at     timestamptz not null default now(),
-  device_id       text        not null,
-  fw_version      text,
-  boot_id         text        not null,
-  seq             integer     not null,
-  uptime_s        integer     not null,
-  sampled_at      timestamptz,
-  time_source     text check (time_source in ('gps', 'gps_derived', 'none')),
-  gps_fix         boolean,
-  lat             double precision,
-  lon             double precision,
-  alt_m           real,
-  speed_kmh       real,
-  sats            smallint,
-  hdop            real,
-  pm1             real,
-  pm25            real,
-  pm10            real,
-  pms_frames      smallint,
-  pms_ok          boolean,
-  temp_c          real,
-  rh_pct          real,
-  pressure_hpa    real,
-  bme_ok          boolean,
-  co_ppm          real,
-  nh3_ppm         real,
-  no2_ppm         real,
-  so2_ppm         real,
-  co2_ppm         real,
-  co_raw          smallint,
-  nh3_raw         smallint,
-  no2_raw         smallint,
-  so2_raw         smallint,
-  co2_raw         smallint,
-  gas_warm        boolean,
-  gas_fault_mask  smallint,
-  csq             smallint,
-  queue_len       integer,
-  dropped_total   integer,
-  constraint sensor_readings_v2_uniq unique (device_id, boot_id, seq)
+create table if not exists public.air_quality_readings (
+  device_id   text        not null,
+  datetime    timestamptz not null,       -- device clock (GPS), snapped to the 30 s grid
+  corridor    text        not null,       -- monitoring corridor being ridden, C1..C5
+  latitude    double precision,
+  longitude   double precision,
+  pm25        real,                       -- ug/m3
+  pm10        real,                       -- ug/m3
+  so2         real,                       -- ppm
+  co2         real,                       -- ppm
+  co          real,                       -- ppm
+  no2         real,                       -- ppm
+  temperature real,                       -- degC
+  humidity    real,                       -- %
+  pressure    real,                       -- hPa (~840 at Kigali's altitude, not 1013)
+  constraint air_quality_readings_pk primary key (device_id, datetime)
 );
-create index if not exists sensor_readings_v2_device_time on public.sensor_readings_v2 (device_id, sampled_at desc);
-create index if not exists sensor_readings_v2_received on public.sensor_readings_v2 (device_id, received_at desc);
+
+-- The primary key already serves "latest readings for one device"
+-- (where device_id = ? order by datetime desc). This second index is for
+-- scans across devices, e.g. the retraining cutoff.
+create index if not exists air_quality_readings_time on public.air_quality_readings (datetime desc);
+
+-- Snap incoming timestamps to the 30 s sampling grid.
+--
+-- The device aims for one sample every 30 s but its clock jitters by a second
+-- or two, and a GPS re-sync can step it. Without snapping, no two timestamps
+-- ever match, so the primary key would never reject a duplicate and "how many
+-- readings are missing?" would have no denominator. Snapping makes the key a
+-- real idempotency key and makes the completeness statistics exact integers.
+--
+-- This runs BEFORE the uniqueness check, so a wobbling clock gets its row
+-- snapped rather than rejected. If you would rather the device contract were
+-- enforced loudly, drop the trigger and add instead:
+--   alter table public.air_quality_readings
+--     add constraint air_quality_readings_on_grid
+--     check (extract(epoch from datetime)::bigint % 30 = 0);
+create or replace function public.snap_datetime_to_grid() returns trigger
+language plpgsql as $$
+begin
+  -- floor(x/30 + 0.5) * 30 — round half up, matching aqml.data.quantise()
+  new.datetime := to_timestamp(floor(extract(epoch from new.datetime) / 30.0 + 0.5) * 30.0);
+  return new;
+end;
+$$;
+
+drop trigger if exists air_quality_readings_snap on public.air_quality_readings;
+create trigger air_quality_readings_snap
+  before insert or update of datetime on public.air_quality_readings
+  for each row execute function public.snap_datetime_to_grid();
 
 -- ---------------------------------------------------------------------------
 -- 2. Forecasts issued by the API (for "recent forecast accuracy" and audits)
@@ -109,13 +126,13 @@ on conflict (id) do nothing;
 --    * the API and the retraining job use the SECRET key, which bypasses RLS
 --    * nobody else can read anything
 -- ---------------------------------------------------------------------------
-alter table public.sensor_readings_v2      enable row level security;
+alter table public.air_quality_readings    enable row level security;
 alter table public.air_quality_predictions enable row level security;
 alter table public.model_registry          enable row level security;
 
-drop policy if exists "device can insert readings" on public.sensor_readings_v2;
+drop policy if exists "device can insert readings" on public.air_quality_readings;
 create policy "device can insert readings"
-  on public.sensor_readings_v2 for insert to anon
+  on public.air_quality_readings for insert to anon
   with check (true);
 
 -- ---------------------------------------------------------------------------
@@ -124,7 +141,7 @@ create policy "device can insert readings"
 grant usage on schema public to anon, authenticated, service_role;
 grant select, insert, update, delete on all tables in schema public to service_role;
 grant usage, select on all sequences in schema public to service_role;
-grant insert on public.sensor_readings_v2 to anon;
+grant insert on public.air_quality_readings to anon;
 grant usage on all sequences in schema public to anon;
 
 -- make the REST API see the new tables immediately

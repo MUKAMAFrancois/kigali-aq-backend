@@ -9,7 +9,7 @@ import pandas as pd
 
 from aqml.features import build_passes
 from aqml.geo import snap_readings
-from aqml.qc import run_qc
+from aqml.qc import gap_report, run_qc
 
 from .cache import cache
 from .store import clean_json
@@ -17,9 +17,8 @@ from .store import clean_json
 log = logging.getLogger("aq.api")
 CORRIDOR_NAMES = {"C1": "Nyabugogo – Gikomero", "C2": "Kimironko – Remera", "C3": "Downtown – Kicukiro",
                   "C4": "Nyamirambo – Nyarugenge", "C5": "Kicukiro – Masaka"}
-LIVE_FIELDS = ["sampled_at", "pm1", "pm25", "pm10", "temp_c", "rh_pct", "pressure_hpa", "co_ppm", "no2_ppm", "so2_ppm",
-               "co2_ppm", "nh3_ppm", "gps_fix", "lat", "lon", "speed_kmh", "pms_ok", "bme_ok", "gas_warm",
-               "gas_fault_mask", "csq", "queue_len", "dropped_total"]
+LIVE_FIELDS = ["datetime", "corridor", "latitude", "longitude", "pm25", "pm10",
+               "so2", "co2", "co", "no2", "temperature", "humidity", "pressure"]
 
 
 class NotFound(Exception):
@@ -44,7 +43,8 @@ class ApiService:
         return self.models.get()
 
     def _qc(self, raw: pd.DataFrame) -> pd.DataFrame:
-        df, _ = run_qc(raw, self.model.forecaster.cfg)
+        fc = self.model.forecaster
+        df, _ = run_qc(raw, fc.cfg, bbox=fc.index.bbox(fc.cfg.gps_bbox_margin_deg))
         return df
 
     def device_readings(self, device_id: str, minutes: float, now=None) -> pd.DataFrame:
@@ -71,7 +71,7 @@ class ApiService:
             if raw.empty:
                 return pd.DataFrame(columns=["segment_id", "corridor_id", "pm25", "hour_local", "date_local"])
             df = snap_readings(self._qc(raw), self.model.forecaster.index, self.model.forecaster.cfg.snap_max_m)
-            return build_passes(df, self.s.timezone)
+            return build_passes(df, self.s.timezone, self.model.forecaster.cfg.gap_break_s)
         return cache.get_or_set(("passes", self.model.version), self.s.cache_seconds_history, build)
 
     def _location(self, lat, lon) -> dict:
@@ -109,7 +109,7 @@ class ApiService:
         seen = last["event_time"]
         g = self.device_readings(device_id, 120)
         g = g[g["gps_valid"]] if not g.empty else g
-        lat, lon = (g["lat"].iloc[-1], g["lon"].iloc[-1]) if len(g) else (last["lat"], last["lon"])
+        lat, lon = (g["latitude"].iloc[-1], g["longitude"].iloc[-1]) if len(g) else (last["latitude"], last["longitude"])
         out = {"device_id": device_id, "last_seen": seen.isoformat(),
                "seconds_since": r((utcnow() - seen).total_seconds(), 0)}
         out["status"] = "online" if out["seconds_since"] < 120 else "stale" if out["seconds_since"] <= 900 else "offline"
@@ -118,7 +118,6 @@ class ApiService:
 
     def latest_readings(self, device_id: str, minutes: int) -> dict:
         df = self.device_readings(device_id, minutes).sort_values("event_time")
-        df = df.assign(sampled_at=df["event_time"])
         return {"device_id": device_id, "readings": [clean_json(x) for x in df[LIVE_FIELDS].to_dict("records")]}
 
     def segments(self) -> dict:
@@ -224,23 +223,48 @@ class ApiService:
                               "mean": r(v["mean"]), "n": int(v["size"])} for k, v in a.iterrows()]}
 
     def system_health(self, device_id: str) -> dict:
+        """Device health measured from the data itself.
+
+        The device no longer reports signal strength, queue depth or sensor flags, so
+        reliability is read off the series it produces: how many of the readings that
+        should have arrived did arrive, where the holes are, and how many rows carry a
+        usable position and usable values. This is the evidence for the reliability half
+        of objective 2, and it is honest about its one limit -- a long connectivity
+        outage and the rider stopping look the same from here, which is why gaps longer
+        than `idle_break_s` are excluded rather than counted as loss.
+        """
         from app import __version__
+        from aqml.data import GRID_S
+
+        cfg = self.model.forecaster.cfg
         df = self.device_readings(device_id, 60).sort_values("event_time")
+        base = {"device_id": device_id, "api_version": __version__, "model_version": self.model.version}
         if df.empty:
             last = self.last_reading(device_id)
-            return {"device_id": device_id, "freshness_s": r((utcnow() - last["event_time"]).total_seconds(), 0),
-                    "csq": None, "csq_series": [], "queue_len": None, "dropped_total": None, "gps_fix_rate": None,
-                    "flags_last_hour": {}, "api_version": __version__, "model_version": self.model.version}
-        last = df.iloc[-1]
+            return {**base, "freshness_s": r((utcnow() - last["event_time"]).total_seconds(), 0),
+                    "completeness_pct": None, "expected_rows": 0, "observed_rows": 0,
+                    "gap_count": 0, "missing_rows": 0, "longest_gap_s": None,
+                    "completeness_series": [], "gps_valid_rate": None, "flags_last_hour": {}}
+
+        cov = gap_report(df, cfg)
+        gaps = cov["gaps"]
+        # one point per 5-minute bucket: observed rows against the 10 a gap-free bucket holds
+        per_bucket = 300 // GRID_S
+        buckets = df.groupby(df["event_time"].dt.floor("5min")).size()
+        series = [{"time": t.isoformat(), "completeness": r(min(100.0, 100 * n / per_bucket), 1)}
+                  for t, n in buckets.items()]
         return {
-            "device_id": device_id, "freshness_s": r((utcnow() - last["event_time"]).total_seconds(), 0),
-            "csq": None if pd.isna(last["csq"]) else int(last["csq"]),
-            "csq_series": [{"time": t.isoformat(), "csq": None if pd.isna(c) else int(c)} for t, c in zip(df["event_time"], df["csq"])],
-            "queue_len": None if pd.isna(last["queue_len"]) else int(last["queue_len"]),
-            "dropped_total": None if pd.isna(last["dropped_total"]) else int(last["dropped_total"]),
-            "gps_fix_rate": r(df["gps_fix"].mean(), 3),
-            "flags_last_hour": {"pms_stall": int((~df["pms_ok"]).sum()), "bme_fail": int((~df["bme_ok"]).sum()),
-                                "gas_fault": int((df["gas_fault_mask"].fillna(0) > 0).sum()),
-                                "gas_warming": int((~df["gas_warm"]).sum())},
-            "api_version": __version__, "model_version": self.model.version,
+            **base,
+            "freshness_s": r((utcnow() - df["event_time"].iloc[-1]).total_seconds(), 0),
+            "completeness_pct": cov["completeness_pct"],
+            "expected_rows": cov["expected_rows"],
+            "observed_rows": cov["observed_rows"],
+            "gap_count": gaps["count"],
+            "missing_rows": gaps["missing_rows_total"],
+            "longest_gap_s": gaps["longest_gap_s"],
+            "completeness_series": series,
+            "gps_valid_rate": r(df["gps_valid"].mean(), 3),
+            "flags_last_hour": {"pm_invalid": int((~df["pm_valid"]).sum()),
+                                "gps_invalid": int((~df["gps_valid"]).sum()),
+                                "weather_invalid": int((~df["weather_valid"]).sum())},
         }
