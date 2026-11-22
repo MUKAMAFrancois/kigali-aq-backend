@@ -1,0 +1,180 @@
+{
+  "model_version": "aqml-20261117-b8e6db1f",
+  "trained_at_utc": "2026-11-17T15:25:40Z",
+  "data_file": "sensor_readings_v2.csv",
+  "data_sha256": "b8e6db1f98d0b25951d76f10521e2083f288e980ba2d6bb955a8a1bde3b91b47",
+  "device_ids": [
+    "MOBILE_001"
+  ],
+  "horizons_h": [
+    1,
+    6,
+    12,
+    24
+  ],
+  "splits": {
+    "train": "... to 2026-10-10",
+    "val": "2026-10-11 to 2026-10-31",
+    "test": "2026-11-01 to 2026-11-15"
+  },
+  "unit_of_prediction": "mean PM2.5 (ug/m3) of one pass over a 250 m road segment",
+  "features": [
+    "recent_mean_15m",
+    "recent_mean_60m",
+    "recent_n_60m",
+    "last_value",
+    "last_age_min",
+    "prev24h_mean",
+    "recent_mean_7d",
+    "seg_last_value",
+    "seg_last_age_h",
+    "seg_te",
+    "seghour_te",
+    "temp_last",
+    "rh_last",
+    "hour_sin",
+    "hour_cos",
+    "dow",
+    "weekend",
+    "rush",
+    "rainy_season",
+    "seg_pos",
+    "seg_lat",
+    "seg_lon",
+    "dist_to_segment_m"
+  ],
+  "log_features": [
+    "recent_mean_15m",
+    "recent_mean_60m",
+    "last_value",
+    "prev24h_mean",
+    "recent_mean_7d",
+    "seg_last_value",
+    "seg_te",
+    "seghour_te",
+    "last_age_min",
+    "seg_last_age_h"
+  ],
+  "corridors": [
+    "C1",
+    "C2",
+    "C3",
+    "C4",
+    "C5"
+  ],
+  "chosen": {
+    "1": {
+      "model": "GPR",
+      "params": {},
+      "test": {
+        "n": 1679,
+        "MAE": 7.519483784473207,
+        "RMSE": 10.062065819730893,
+        "R2": 0.5654729524315887,
+        "bias": 2.2782046494174026,
+        "AQI_accuracy": 0.6956521739130435,
+        "AQI_macro_F1": 0.47682067638988146,
+        "PI90_coverage": 0.8147706968433591,
+        "PI90_width": 34.04389825330284
+      },
+      "trained_rows_final": 13050
+    },
+    "6": {
+      "model": "XGBoost",
+      "params": {
+        "max_depth": 4,
+        "learning_rate": 0.05,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "min_child_weight": 5,
+        "n_trees": 541
+      },
+      "test": {
+        "n": 1679,
+        "MAE": 12.53012164279883,
+        "RMSE": 15.935260752708976,
+        "R2": -0.08983526221964921,
+        "bias": 2.068378257289208,
+        "AQI_accuracy": 0.589041095890411,
+        "AQI_macro_F1": 0.271233073586221,
+        "PI90_coverage": 0.8677784395473496,
+        "PI90_width": 52.71331169492083
+      },
+      "trained_rows_final": 12890
+    },
+    "12": {
+      "model": "GPR",
+      "params": {},
+      "test": {
+        "n": 1679,
+        "MAE": 11.937399448818828,
+        "RMSE": 14.500571340511222,
+        "R2": 0.09757163905874355,
+        "bias": 5.480064619172303,
+        "AQI_accuracy": 0.5920190589636688,
+        "AQI_macro_F1": 0.3982202980560994,
+        "PI90_coverage": 0.7623585467540203,
+        "PI90_width": 47.706596260344256
+      },
+      "trained_rows_final": 12875
+    },
+    "24": {
+      "model": "XGBoost",
+      "params": {
+        "max_depth": 4,
+        "learning_rate": 0.05,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "min_child_weight": 5,
+        "n_trees": 76
+      },
+      "test": {
+        "n": 1679,
+        "MAE": 12.79350610433046,
+        "RMSE": 15.652839627562834,
+        "R2": -0.05154721690313169,
+        "bias": 6.4991136889609455,
+        "AQI_accuracy": 0.5765336509827278,
+        "AQI_macro_F1": 0.30974382186829563,
+        "PI90_coverage": 0.9035139964264444,
+        "PI90_width": 73.58304803018503
+      },
+      "trained_rows_final": 12875
+    }
+  },
+  "qc": {
+    "rows_in": 28441,
+    "duplicates_removed": 0,
+    "timestamps_rebuilt": 262,
+    "pm_flagged": {
+      "sensor_flag_or_missing": 72,
+      "implausible": 0,
+      "pm25_above_pm10": 0
+    },
+    "gps_flagged": {
+      "no_fix_or_poor_hdop": 653,
+      "jumps": 0
+    },
+    "weather_flagged": 9,
+    "rows_out": 28441,
+    "pm_valid_rows": 28369,
+    "pm_and_gps_valid_rows": 27716,
+    "on_route_rows": 27539,
+    "passes": 13083,
+    "passes_by_split": {
+      "train": 8451,
+      "val": 2953,
+      "test": 1679
+    }
+  },
+  "notes": [
+    "Model chosen per horizon on validation RMSE; final models refitted on all splits.",
+    "Learned models predict the ratio to the current 7-day level (robust to seasonal drift).",
+    "Random Forest / XGBoost intervals: empirical 90% from validation residuals; GPR: predictive.",
+    "Trained on SYNTHETIC data: performance is not evidence about real Kigali air quality."
+  ],
+  "observed_hours_local": [
+    8,
+    21
+  ]
+}

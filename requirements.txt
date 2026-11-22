@@ -1,0 +1,13 @@
+# Exact versions: the API, the weekly retraining job and the saved models must all use the same
+# scikit-learn / XGBoost versions (models saved with one version may not load with another).
+fastapi==0.164.0
+uvicorn[standard]==0.54.0
+httpx==0.28.1
+python-dotenv==1.2.4
+pydantic==2.14.3
+numpy==2.5.4
+pandas==3.0.6
+scipy==1.18.1
+scikit-learn==1.9.1
+xgboost==3.4.1
+joblib==1.6.0

@@ -1,0 +1,27 @@
+# Render Blueprint (repository root = this folder): New + -> Blueprint -> pick the repository.
+# Secrets (sync: false) are entered in the dashboard.
+services:
+  - type: web
+    name: kigali-aq-api
+    runtime: python
+    plan: free                       # free instances sleep when idle; see README
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: DATA_SOURCE
+        value: supabase
+      - key: MODEL_SOURCE
+        value: registry
+      - key: DEVICE_ID
+        value: DEMO_001
+      - key: HISTORY_DEVICE_IDS
+        value: MOBILE_001
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false

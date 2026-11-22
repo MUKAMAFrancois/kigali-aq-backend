@@ -1,0 +1,44 @@
+# ---- secrets (never commit) ----
+.env
+.env.*
+!.env.example
+secrets.txt
+*.pem
+*.key
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# ---- virtual environments ----
+.venv/
+venv/
+env/
+
+# ---- tests / tooling caches ----
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# ---- local runtime state (CsvStore registry, storage, simulator output) ----
+.local_state/
+data/live.csv
+*.log
+
+# ---- editors / OS ----
+.vscode/
+.idea/
+.claude/
+.DS_Store
+Thumbs.db
+
+# ---- personal ----
+run.md
+data/
+README.md
+
