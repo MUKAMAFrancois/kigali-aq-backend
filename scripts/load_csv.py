@@ -1,5 +1,5 @@
 """Upload a air_quality_readings CSV (for example the synthetic dataset) into Supabase.
-Rows already present (same device_id, boot_id, seq) are skipped, so it is safe to rerun.
+Rows already present (same device_id, datetime) are skipped, so it is safe to rerun.
 
     python -m scripts.load_csv path/to/air_quality_readings.csv
     python -m scripts.load_csv path/to/file.csv --device-id MOBILE_001   # only this device
