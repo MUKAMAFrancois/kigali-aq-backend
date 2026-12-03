@@ -29,7 +29,7 @@ class Settings:
     csv_path: Path = field(default_factory=lambda: Path(os.getenv("CSV_PATH", str(ROOT / "data" / "air_quality_readings.csv"))))
     local_state_dir: Path = field(default_factory=lambda: Path(os.getenv("LOCAL_STATE_DIR", str(ROOT / ".local_state"))))
     # devices
-    device_id: str = field(default_factory=lambda: os.getenv("DEVICE_ID", "DEMO_001"))           # live device on the dashboard
+    device_id: str = field(default_factory=lambda: os.getenv("DEVICE_ID", "airquality-station01"))           # live device on the dashboard
     device_location_name: str = field(default_factory=lambda: os.getenv("DEVICE_LOCATION_NAME", ""))
     history_device_ids: list[str] = field(default_factory=lambda: _list("HISTORY_DEVICE_IDS", "MOBILE_001"))
     train_device_ids: list[str] = field(default_factory=lambda: _list("TRAIN_DEVICE_IDS", "MOBILE_001"))

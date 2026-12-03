@@ -226,49 +226,77 @@ class PrintSink:
         return len(rows)
 
 
+# def main(argv=None):
+#     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+#     ap.add_argument("--corridor", default=os.getenv("SIM_CORRIDOR", "C4"))
+#     ap.add_argument("--device-id", default=os.getenv("DEVICE_ID", "DEMO_001"))
+#     ap.add_argument("--interval", type=int, default=30, help="seconds between readings")
+#     ap.add_argument("--duration-min", type=float, default=0, help="0 = run until stopped (Ctrl+C)")
+#     ap.add_argument("--backfill-min", type=float, default=0, help="first insert readings for the past N minutes")
+#     ap.add_argument("--seed", type=int)
+#     ap.add_argument("--dry-run", action="store_true", help="print readings, send nothing")
+#     ap.add_argument("--csv", help="append to a CSV instead of Supabase (local development)")
+#     a = ap.parse_args(argv)
+# 
+#     sim = DeviceSimulator(a.corridor, a.device_id, a.interval, a.seed)
+#     sink = PrintSink() if a.dry_run else CsvSink(a.csv) if a.csv else \
+#         SupabaseSink(os.getenv("SUPABASE_URL", ""), os.getenv("SUPABASE_PUBLISHABLE_KEY", ""))
+#     print(f"Device {a.device_id} on {a.corridor} ({sim.route.length / 1000:.1f} km), "
+#           f"{len(sim.dead_zones)} dead-zone segment(s), every {a.interval} s -> {type(sink).__name__}", flush=True)
+# 
+#     now = datetime.now(timezone.utc).replace(microsecond=0)
+#     if a.backfill_min:
+#         n = int(a.backfill_min * 60 // a.interval)
+#         rows = [r for k in range(n, 0, -1)
+#                 if (r := sim.reading(now - timedelta(seconds=k * a.interval))) is not None]
+#         print(f"  backfilled {sink.send(rows)} of {n} readings ({a.backfill_min:.0f} min; "
+#               f"the rest fell in a dead zone)", flush=True)
+# 
+#     end = None if not a.duration_min else time.monotonic() + a.duration_min * 60
+#     next_t = time.monotonic()
+#     try:
+#         while end is None or time.monotonic() < end:
+#             row = sim.reading(datetime.now(timezone.utc).replace(microsecond=0))
+#             if row is None:                      # no coverage: the sample is simply lost
+#                 if not a.dry_run:
+#                     print("  (no connection - reading lost, leaving a gap)", flush=True)
+#             else:
+#                 sent = sink.send([row])
+#                 if not a.dry_run:
+#                     print(f"  {row['datetime']}  PM2.5 {row['pm25']:6.1f}  "
+#                           f"at {row['latitude']},{row['longitude']}  sent {sent}", flush=True)
+#             next_t += a.interval
+#             time.sleep(max(0.0, next_t - time.monotonic()))
+#     except KeyboardInterrupt:
+#         print("stopped")
+# 
+# 
+# if __name__ == "__main__":
+#     main()
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--corridor", default=os.getenv("SIM_CORRIDOR", "C4"))
-    ap.add_argument("--device-id", default=os.getenv("DEVICE_ID", "DEMO_001"))
-    ap.add_argument("--interval", type=int, default=30, help="seconds between readings")
-    ap.add_argument("--duration-min", type=float, default=0, help="0 = run until stopped (Ctrl+C)")
-    ap.add_argument("--backfill-min", type=float, default=0, help="first insert readings for the past N minutes")
-    ap.add_argument("--seed", type=int)
-    ap.add_argument("--dry-run", action="store_true", help="print readings, send nothing")
-    ap.add_argument("--csv", help="append to a CSV instead of Supabase (local development)")
-    a = ap.parse_args(argv)
+    """Disabled on 2026-12-03, when the real station came online.
 
-    sim = DeviceSimulator(a.corridor, a.device_id, a.interval, a.seed)
-    sink = PrintSink() if a.dry_run else CsvSink(a.csv) if a.csv else \
-        SupabaseSink(os.getenv("SUPABASE_URL", ""), os.getenv("SUPABASE_PUBLISHABLE_KEY", ""))
-    print(f"Device {a.device_id} on {a.corridor} ({sim.route.length / 1000:.1f} km), "
-          f"{len(sim.dead_zones)} dead-zone segment(s), every {a.interval} s -> {type(sink).__name__}", flush=True)
+    Everything the dashboard shows now comes from the hardware, through Supabase.
+    A simulator writing alongside it would put invented readings in the same table
+    as measured ones, under a device id of its own — and from there into the
+    accuracy figures and, eventually, the thesis. There is no way to tell the two
+    apart after the fact, so the runner is closed rather than left to be started by
+    habit.
 
-    now = datetime.now(timezone.utc).replace(microsecond=0)
-    if a.backfill_min:
-        n = int(a.backfill_min * 60 // a.interval)
-        rows = [r for k in range(n, 0, -1)
-                if (r := sim.reading(now - timedelta(seconds=k * a.interval))) is not None]
-        print(f"  backfilled {sink.send(rows)} of {n} readings ({a.backfill_min:.0f} min; "
-              f"the rest fell in a dead zone)", flush=True)
+    The classes above are kept, not deleted: `DeviceSimulator` builds the fixtures
+    the backend test suite runs on (tests/test_api.py, tests/test_simulator.py), and
+    it is the written record of how the demo data was produced, which the methodology
+    chapter has to be able to describe.
 
-    end = None if not a.duration_min else time.monotonic() + a.duration_min * 60
-    next_t = time.monotonic()
-    try:
-        while end is None or time.monotonic() < end:
-            row = sim.reading(datetime.now(timezone.utc).replace(microsecond=0))
-            if row is None:                      # no coverage: the sample is simply lost
-                if not a.dry_run:
-                    print("  (no connection - reading lost, leaving a gap)", flush=True)
-            else:
-                sent = sink.send([row])
-                if not a.dry_run:
-                    print(f"  {row['datetime']}  PM2.5 {row['pm25']:6.1f}  "
-                          f"at {row['latitude']},{row['longitude']}  sent {sent}", flush=True)
-            next_t += a.interval
-            time.sleep(max(0.0, next_t - time.monotonic()))
-    except KeyboardInterrupt:
-        print("stopped")
+    To run it again — for a demo with no hardware present — restore the body from
+    git history and give it a device id that is clearly not the station.
+    """
+    raise SystemExit(
+        "live_simulator is disabled: the real device airquality-station01 is sending.\n"
+        "Readings now come from the hardware only. See the docstring in this file."
+    )
 
 
 if __name__ == "__main__":

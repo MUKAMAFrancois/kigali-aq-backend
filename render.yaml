@@ -16,7 +16,7 @@ services:
       - key: MODEL_SOURCE
         value: registry
       - key: DEVICE_ID
-        value: DEMO_001
+        value: airquality-station01
       - key: HISTORY_DEVICE_IDS
         value: MOBILE_001
       - key: SUPABASE_URL
