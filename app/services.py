@@ -33,6 +33,19 @@ def r(v, d=1):
     return None if v is None or (isinstance(v, float) and not np.isfinite(v)) or pd.isna(v) else round(float(v), d)
 
 
+def _pair_scores(points: list[dict]) -> dict:
+    """Accuracy of one horizon's recorded forecasts. `pending` counts the ones whose
+    target time is still in the future and so cannot be scored yet."""
+    e = np.array([p["error"] for p in points if p["error"] is not None], dtype=float)
+    pending = sum(1 for p in points if p["observed"] is None)
+    if not e.size:
+        return {"n": 0, "pending": pending, "MAE": None, "RMSE": None, "bias": None, "PI90_coverage": None}
+    scored = [p for p in points if p["observed"] is not None and p["lower"] is not None]
+    cov = np.mean([p["lower"] <= p["observed"] <= p["upper"] for p in scored]) if scored else None
+    return {"n": int(e.size), "pending": pending, "MAE": r(np.abs(e).mean(), 2),
+            "RMSE": r(np.sqrt((e ** 2).mean()), 2), "bias": r(e.mean(), 2), "PI90_coverage": r(cov, 3)}
+
+
 class ApiService:
     def __init__(self, settings, store, models, geometry: list[dict]):
         self.s, self.store, self.models, self.geometry = settings, store, models, geometry
@@ -198,6 +211,45 @@ class ApiService:
                                   "predicted": r(x.predicted_pm25), "observed": r(w["pm25"].mean())})
         mae = float(np.mean([abs(a["predicted"] - a["observed"]) for a in pairs])) if pairs else None
         return {"device_id": device_id, "pairs": pairs, "summary": {"n": len(pairs), "MAE": r(mae, 2)}}
+
+    def forecast_history(self, device_id: str, hours: int = 24, ahead: int = 24) -> dict:
+        """Every forecast recorded over the last `hours`, lined up against what the
+        device actually measured at each target time.
+
+        Predictions whose target time has not arrived yet come back with
+        `observed: null`, so a single chart runs from `hours` in the past to `ahead`
+        hours into the future without a second request.
+        """
+        now = utcnow()
+        preds = self.store.fetch_predictions(device_id, now - pd.Timedelta(hours=hours),
+                                             now + pd.Timedelta(hours=ahead))
+        df = self.device_readings(device_id, hours * 60, now)
+        df = df[df["pm_valid"]] if len(df) else df
+
+        # Predictions are recorded on a 5-minute bucket (_bucket), so the measured
+        # line is averaged the same way and the two series land on the same ticks.
+        observed = []
+        if len(df):
+            b = df.set_index("event_time")["pm25"].resample("5min").mean().dropna()
+            observed = [{"time": t.isoformat(), "pm25": r(v)} for t, v in b.items()]
+
+        def measured_at(t):
+            w = df[(df["event_time"] - t).abs() <= pd.Timedelta(minutes=5)] if len(df) else df
+            return r(w["pm25"].mean()) if len(w) else None
+
+        series, summary = [], []
+        for h in (sorted(preds["horizon_h"].unique()) if len(preds) else []):
+            points = []
+            for x in preds[preds["horizon_h"] == h].sort_values("target_time").itertuples():
+                obs = measured_at(x.target_time) if x.target_time <= now else None
+                points.append({"target_time": x.target_time.isoformat(), "generated_at": x.generated_at.isoformat(),
+                               "predicted": r(x.predicted_pm25), "lower": r(x.lower), "upper": r(x.upper),
+                               "observed": obs,
+                               "error": None if obs is None else r(x.predicted_pm25 - obs, 2)})
+            series.append({"horizon_h": int(h), "points": points})
+            summary.append({"horizon_h": int(h), **_pair_scores(points)})
+        return {"device_id": device_id, "generated_at": now.isoformat(), "hours": hours, "ahead_h": ahead,
+                "observed": observed, "series": series, "summary": summary}
 
     def diurnal(self) -> dict:
         p = self.history_passes()
