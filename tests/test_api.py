@@ -92,6 +92,38 @@ def test_live_accuracy_uses_saved_forecasts(client):
     assert live["summary"]["n"] >= 1 and live["pairs"][-1]["observed"] > 0
 
 
+def test_forecast_history_spans_past_and_future(client):
+    """One series per horizon: scored where the target time has passed, still pending
+    where it has not, so a single chart runs across "now"."""
+    svc = main.STATE["svc"]
+    now = pd.Timestamp.now(tz="UTC").floor("min") - pd.Timedelta(minutes=12)
+    svc.store.insert_predictions([
+        {"generated_at": now - pd.Timedelta(hours=6), "target_time": now, "horizon_h": 6, "device_id": "DEMO_001",
+         "predicted_pm25": 30.0, "lower": 10.0, "upper": 60.0, "model_version": "test"},
+        {"generated_at": now, "target_time": now + pd.Timedelta(hours=6), "horizon_h": 6, "device_id": "DEMO_001",
+         "predicted_pm25": 33.0, "lower": 12.0, "upper": 64.0, "model_version": "test"}])
+    d = client.get("/forecast/history", params={"hours": 24, "ahead": 24}).json()
+    assert d["observed"] and d["observed"][-1]["pm25"] > 0
+    s6 = next(s for s in d["series"] if s["horizon_h"] == 6)
+    scored = [p for p in s6["points"] if p["observed"] is not None]
+    pending = [p for p in s6["points"] if p["observed"] is None]
+    assert scored and pending
+    assert scored[-1]["error"] == round(scored[-1]["predicted"] - scored[-1]["observed"], 2)
+    summary = next(x for x in d["summary"] if x["horizon_h"] == 6)
+    assert summary["n"] == len(scored) and summary["pending"] == len(pending)
+    assert summary["MAE"] >= 0 and 0 <= summary["PI90_coverage"] <= 1
+
+
+def test_forecast_history_sub_hour_window_keeps_the_30s_cadence(client):
+    """A 10-minute window is for watching a device come online, so it must not be
+    averaged down to the 5-minute bucket the 24 h view uses."""
+    d = client.get("/forecast/history", params={"hours": 1 / 6, "ahead": 1}).json()
+    assert d["bin"] == "30s"
+    t = [pd.Timestamp(o["time"]) for o in d["observed"]]
+    assert len(t) > 10 and max(t) - min(t) <= pd.Timedelta(minutes=10)
+    assert client.get("/forecast/history", params={"hours": 24}).json()["bin"] == "5min"
+
+
 def test_history(client):
     d = client.get("/profiles/diurnal").json()["corridors"]
     assert set(d) == {"C1", "C2", "C3", "C4", "C5"} and min(x["hour"] for x in d["C3"]) >= 8

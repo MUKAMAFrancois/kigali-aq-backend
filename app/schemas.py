@@ -124,6 +124,32 @@ class MetricsLive(Open):
     summary: dict
 
 
+class HistoryPoint(Open):
+    target_time: str
+    generated_at: str
+    predicted: Optional[float]
+    lower: Optional[float]
+    upper: Optional[float]
+    observed: Optional[float]      # null while the target time is still in the future
+    error: Optional[float]
+
+
+class HistorySeries(Open):
+    horizon_h: int
+    points: list[HistoryPoint]
+
+
+class ForecastHistory(Open):
+    device_id: str
+    generated_at: str
+    hours: float
+    ahead_h: float
+    bin: str
+    observed: list[dict]
+    series: list[HistorySeries]
+    summary: list[dict]
+
+
 class Diurnal(Open):
     corridors: dict
 
