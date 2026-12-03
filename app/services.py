@@ -212,13 +212,16 @@ class ApiService:
         mae = float(np.mean([abs(a["predicted"] - a["observed"]) for a in pairs])) if pairs else None
         return {"device_id": device_id, "pairs": pairs, "summary": {"n": len(pairs), "MAE": r(mae, 2)}}
 
-    def forecast_history(self, device_id: str, hours: int = 24, ahead: int = 24) -> dict:
+    def forecast_history(self, device_id: str, hours: float = 24, ahead: float = 24) -> dict:
         """Every forecast recorded over the last `hours`, lined up against what the
         device actually measured at each target time.
 
         Predictions whose target time has not arrived yet come back with
         `observed: null`, so a single chart runs from `hours` in the past to `ahead`
         hours into the future without a second request.
+
+        `hours` is fractional: a 10-minute window is 1/6, which is what watching a
+        device that has just been switched on calls for.
         """
         now = utcnow()
         preds = self.store.fetch_predictions(device_id, now - pd.Timedelta(hours=hours),
@@ -226,11 +229,13 @@ class ApiService:
         df = self.device_readings(device_id, hours * 60, now)
         df = df[df["pm_valid"]] if len(df) else df
 
-        # Predictions are recorded on a 5-minute bucket (_bucket), so the measured
-        # line is averaged the same way and the two series land on the same ticks.
+        # Short windows show the 30 s cadence as it is; long ones would be a smear of
+        # several thousand points, so they are averaged down. Predictions sit on a
+        # 5-minute bucket (_bucket), which is the coarsest the measured line ever gets.
+        rule = "30s" if hours <= 1 else "1min" if hours <= 6 else "5min"
         observed = []
         if len(df):
-            b = df.set_index("event_time")["pm25"].resample("5min").mean().dropna()
+            b = df.set_index("event_time")["pm25"].resample(rule).mean().dropna()
             observed = [{"time": t.isoformat(), "pm25": r(v)} for t, v in b.items()]
 
         def measured_at(t):
@@ -249,6 +254,7 @@ class ApiService:
             series.append({"horizon_h": int(h), "points": points})
             summary.append({"horizon_h": int(h), **_pair_scores(points)})
         return {"device_id": device_id, "generated_at": now.isoformat(), "hours": hours, "ahead_h": ahead,
+                "bin": rule,
                 "observed": observed, "series": series, "summary": summary}
 
     def diurnal(self) -> dict:

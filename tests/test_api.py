@@ -114,6 +114,16 @@ def test_forecast_history_spans_past_and_future(client):
     assert summary["MAE"] >= 0 and 0 <= summary["PI90_coverage"] <= 1
 
 
+def test_forecast_history_sub_hour_window_keeps_the_30s_cadence(client):
+    """A 10-minute window is for watching a device come online, so it must not be
+    averaged down to the 5-minute bucket the 24 h view uses."""
+    d = client.get("/forecast/history", params={"hours": 1 / 6, "ahead": 1}).json()
+    assert d["bin"] == "30s"
+    t = [pd.Timestamp(o["time"]) for o in d["observed"]]
+    assert len(t) > 10 and max(t) - min(t) <= pd.Timedelta(minutes=10)
+    assert client.get("/forecast/history", params={"hours": 24}).json()["bin"] == "5min"
+
+
 def test_history(client):
     d = client.get("/profiles/diurnal").json()["corridors"]
     assert set(d) == {"C1", "C2", "C3", "C4", "C5"} and min(x["hour"] for x in d["C3"]) >= 8

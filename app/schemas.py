@@ -142,8 +142,9 @@ class HistorySeries(Open):
 class ForecastHistory(Open):
     device_id: str
     generated_at: str
-    hours: int
-    ahead_h: int
+    hours: float
+    ahead_h: float
+    bin: str
     observed: list[dict]
     series: list[HistorySeries]
     summary: list[dict]

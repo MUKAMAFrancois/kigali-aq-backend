@@ -136,8 +136,8 @@ async def metrics_live(device_id: str = Query(default=settings.device_id), hours
 
 @app.get("/forecast/history", response_model=S.ForecastHistory, tags=["forecast", "model"])
 async def forecast_history(device_id: str = Query(default=settings.device_id),
-                           hours: int = Query(24, ge=1, le=168),
-                           ahead: int = Query(24, ge=0, le=72)):
+                           hours: float = Query(24, gt=0, le=168),
+                           ahead: float = Query(24, ge=0, le=72)):
     return await run(svc().forecast_history, device_id, hours, ahead)
 
 
