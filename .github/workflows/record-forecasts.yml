@@ -1,0 +1,81 @@
+# Records a forecast on a schedule, so /forecast/history has something to show.
+#
+# Predictions reach air_quality_predictions only as a side effect of /forecast/all
+# being called (services.py, save_predictions). Nothing else writes to that table.
+# Without this workflow the table only grows while somebody has the dashboard open,
+# and the 12 h and 24 h accuracy rows stay empty for good: scoring a 24 h forecast
+# needs the service awake 24 h ago to make it and awake now to measure against it.
+#
+# COST. This repository is private, so Actions bills against the GitHub Free
+# allowance of 2000 minutes a month, and every run is rounded up to a whole minute.
+# A run here is one curl, but the Render free instance sleeps after ~15 min idle and
+# a cold start costs ~50 s, so budget 2 minutes a run:
+#
+#   every 5 min, around the clock   8640 runs   way over the allowance
+#   every 30 min, around the clock  1440 runs   over, once cold starts are counted
+#   every 30 min, measured hours     780 runs   <= 1560 min   <- this file
+#   weekly retraining                  4 runs   ~100 min
+#
+# Measured hours only, because the device records 08:00-21:00 Kigali time
+# (observed_hours_local in the model card). A forecast whose target falls outside
+# that window has no measurement to be scored against, so recording one would spend
+# minutes on a point the chart can never complete.
+#
+# To change the cadence, edit the cron below and redo the arithmetic. Making the
+# repository public would remove the limit entirely: Actions is free and unlimited
+# on public repositories.
+
+name: record-forecasts
+
+on:
+  schedule:
+    - cron: "0,30 6-18 * * *"      # 06:00-18:30 UTC = 08:00-20:30 Kigali
+  workflow_dispatch:                # "Run workflow" button, to record one by hand
+
+permissions: {}                     # reads a public endpoint; needs no repository access
+
+concurrency:                        # a cold start must never pile runs on top of each other
+  group: record-forecasts
+  cancel-in-progress: false
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8              # a hard stop, so a hanging request cannot drain the budget
+    steps:
+      - name: Ask for a forecast, which records it
+        env:
+          API: ${{ vars.API_URL || 'https://kigali-aq-backend.onrender.com' }}
+          DEVICE: ${{ vars.DEVICE_ID || 'DEMO_001' }}
+        run: |
+          set -u
+          code=000
+          for attempt in 1 2 3; do
+            # --max-time 120 covers a cold start; the first attempt after the instance
+            # has slept is the slow one, later attempts answer in under a second.
+            code=$(curl -sS -o body.json -w '%{http_code}' --max-time 120 \
+                   "$API/forecast/all?device_id=$DEVICE" || echo 000)
+            [ "$code" != "000" ] && break
+            echo "attempt $attempt: no response, retrying"
+            sleep 10
+          done
+
+          case "$code" in
+            2??)
+              # plain shell on purpose: no jq, no python, nothing to install
+              n=$(grep -o '"horizon_h"' body.json | wc -l)
+              gen=$(sed -n 's/.*"generated_at":"\([^"]*\)".*/\1/p' body.json)
+              ver=$(sed -n 's/.*"model_version":"\([^"]*\)".*/\1/p' body.json)
+              echo "recorded $n forecasts generated at $gen, model $ver"
+              ;;
+            404)
+              # The device has sent nothing recently, so there is no input to forecast
+              # from. Expected while the hardware is off; not a failure of this workflow.
+              echo "::warning::no recent readings for $DEVICE - nothing recorded"
+              ;;
+            *)
+              echo "::error::/forecast/all returned HTTP $code"
+              head -c 500 body.json || true
+              exit 1
+              ;;
+          esac
