@@ -34,7 +34,23 @@ create table if not exists public.air_quality_readings (
   temperature real,                       -- degC
   humidity    real,                       -- %
   pressure    real,                       -- hPa (~840 at Kigali's altitude, not 1013)
-  constraint air_quality_readings_pk primary key (device_id, datetime)
+  constraint air_quality_readings_pk primary key (device_id, datetime),
+  -- A device whose clock is wrong is worse than a device that is silent. On
+  -- 2026-12-03 the station stored 37 readings stamped 1933-11-25 — a two-digit year
+  -- read into the wrong century. Nothing failed: the rows inserted, returned 201, and
+  -- then never appeared anywhere, because every query in the API windows on `datetime`.
+  -- A silent device gets noticed in minutes; this was invisible.
+  --
+  -- So the database refuses what it cannot have produced. The floor is the month the
+  -- hardware was first deployed, the ceiling leaves room for a clock that is fast
+  -- rather than wrong. A rejected insert is a 400 the device prints, which is the
+  -- outcome worth having.
+  --
+  -- Both bounds are constants: a CHECK may only use immutable expressions, so now()
+  -- is not available here. The ceiling is the 32-bit time_t limit the firmware formats
+  -- with, which is the same bound the device now enforces on itself.
+  constraint air_quality_readings_plausible_time
+    check (datetime >= timestamptz '2026-01-01Z' and datetime < timestamptz '2038-01-01Z')
 );
 
 -- The primary key already serves "latest readings for one device"
