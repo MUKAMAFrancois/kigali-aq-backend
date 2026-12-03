@@ -152,3 +152,34 @@ def test_unknown_device_is_404(client):
 def test_swagger(client):
     paths = client.get("/openapi.json").json()["paths"]
     assert {"/health", "/forecast/all", "/forecast/map", "/segments", "/metrics/models", "/health/system"} <= set(paths)
+
+
+def test_forecast_history_track_is_one_line_with_the_shortest_lead(client):
+    """The chart draws a single forecast line, so the endpoint has to decide which
+    forecast speaks for each moment. Where a 1 h and a 6 h forecast aim at the same
+    target time, the 1 h one wins, and the lead grows as the short ones run out."""
+    svc = main.STATE["svc"]
+    now = pd.Timestamp.now(tz="UTC").floor("min")
+    target = now - pd.Timedelta(minutes=20)
+    svc.store.insert_predictions([
+        {"generated_at": target - pd.Timedelta(hours=6), "target_time": target, "horizon_h": 6,
+         "device_id": "DEMO_001", "predicted_pm25": 90.0, "lower": 40.0, "upper": 140.0, "model_version": "test"},
+        {"generated_at": target - pd.Timedelta(hours=1), "target_time": target, "horizon_h": 1,
+         "device_id": "DEMO_001", "predicted_pm25": 30.0, "lower": 20.0, "upper": 40.0, "model_version": "test"}])
+    d = client.get("/forecast/history", params={"hours": 24, "ahead": 24}).json()
+
+    times = [p["target_time"] for p in d["track"]]
+    assert len(times) == len(set(times))            # one point per moment, never two
+    assert times == sorted(times)
+    chosen = next(p for p in d["track"] if pd.Timestamp(p["target_time"]) == target)
+    assert chosen["horizon_h"] == 1 and chosen["predicted"] == 30.0
+
+    # the line spans "now": scored on the left, still pending on the right
+    assert any(p["observed"] is not None for p in d["track"])
+    assert any(p["observed"] is None for p in d["track"])
+    assert d["track_scores"]["n"] + d["track_scores"]["pending"] == len(d["track"])
+
+    # leads only grow with distance ahead, which is what widens the interval
+    ahead = [p for p in d["track"] if pd.Timestamp(p["target_time"]) > pd.Timestamp(d["generated_at"])]
+    if len(ahead) > 1:
+        assert ahead[-1]["lead_h"] >= ahead[0]["lead_h"]
