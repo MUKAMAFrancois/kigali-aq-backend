@@ -46,6 +46,30 @@ def _pair_scores(points: list[dict]) -> dict:
             "RMSE": r(np.sqrt((e ** 2).mean()), 2), "bias": r(e.mean(), 2), "PI90_coverage": r(cov, 3)}
 
 
+def _best_available(points: list[dict]) -> list[dict]:
+    """One forecast per target time: the one made with the shortest lead.
+
+    Several horizons aim at the same moment — a target two hours out was forecast
+    once at a 6 h lead and again, later, at a 1 h lead. The 1 h one is the better
+    answer, because it was made with more of the record in hand, so that is the one
+    the single line shows.
+
+    What this buys is a line whose meaning does not change across the chart while
+    its *quality* honestly does. Left of now there is almost always a short-lead
+    forecast, so the line is tight and the interval narrow. Right of now the short
+    leads run out one by one — past now + 1 h only the 6 h forecast is left, past
+    now + 6 h only the 12 h, and so on — so the lead grows with distance and the
+    interval widens by itself. That widening is the real uncertainty of forecasting
+    further ahead, not a drawing convention.
+    """
+    best: dict = {}
+    for p in points:
+        t = p["target_time"]
+        if t not in best or p["lead_h"] < best[t]["lead_h"]:
+            best[t] = p
+    return sorted(best.values(), key=lambda p: p["target_time"])
+
+
 class ApiService:
     def __init__(self, settings, store, models, geometry: list[dict]):
         self.s, self.store, self.models, self.geometry = settings, store, models, geometry
@@ -248,14 +272,22 @@ class ApiService:
             for x in preds[preds["horizon_h"] == h].sort_values("target_time").itertuples():
                 obs = measured_at(x.target_time) if x.target_time <= now else None
                 points.append({"target_time": x.target_time.isoformat(), "generated_at": x.generated_at.isoformat(),
+                               "horizon_h": int(h),
+                               "lead_h": r((x.target_time - x.generated_at).total_seconds() / 3600, 2),
                                "predicted": r(x.predicted_pm25), "lower": r(x.lower), "upper": r(x.upper),
                                "observed": obs,
                                "error": None if obs is None else r(x.predicted_pm25 - obs, 2)})
             series.append({"horizon_h": int(h), "points": points})
             summary.append({"horizon_h": int(h), **_pair_scores(points)})
+
+        # The chart draws this one, not the per-horizon series: a single forecast line
+        # running the whole width, past and future. The series above stay for the
+        # per-horizon accuracy table and for anyone reading the API directly.
+        track = _best_available([p for s in series for p in s["points"]])
         return {"device_id": device_id, "generated_at": now.isoformat(), "hours": hours, "ahead_h": ahead,
                 "bin": rule,
-                "observed": observed, "series": series, "summary": summary}
+                "observed": observed, "track": track, "track_scores": _pair_scores(track),
+                "series": series, "summary": summary}
 
     def diurnal(self) -> dict:
         p = self.history_passes()

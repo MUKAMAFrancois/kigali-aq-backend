@@ -132,6 +132,8 @@ class HistoryPoint(Open):
     upper: Optional[float]
     observed: Optional[float]      # null while the target time is still in the future
     error: Optional[float]
+    horizon_h: int
+    lead_h: Optional[float]        # hours between the forecast being made and its target
 
 
 class HistorySeries(Open):
@@ -146,6 +148,8 @@ class ForecastHistory(Open):
     ahead_h: float
     bin: str
     observed: list[dict]
+    track: list[HistoryPoint]      # one forecast per target time, shortest lead wins
+    track_scores: dict
     series: list[HistorySeries]
     summary: list[dict]
 
