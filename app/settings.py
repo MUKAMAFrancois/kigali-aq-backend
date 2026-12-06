@@ -19,6 +19,23 @@ def _bool(name: str, default: bool) -> bool:
     return os.getenv(name, str(default)).strip().lower() in ("1", "true", "yes")
 
 
+def _coord(name: str) -> float | None:
+    """A latitude or longitude from the environment, or None when it is not set.
+
+    Unset and unparseable are deliberately the same answer. A typo here would
+    otherwise crash the API at import, and a station whose position is missing is
+    the condition this setting exists to handle -- the code downstream already
+    copes with not knowing where the device is.
+    """
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
 @dataclass
 class Settings:
     # data source: "supabase" (production) or "csv" (local development / tests)
@@ -31,6 +48,13 @@ class Settings:
     # devices
     device_id: str = field(default_factory=lambda: os.getenv("DEVICE_ID", "AQ_Station"))           # live device on the dashboard
     device_location_name: str = field(default_factory=lambda: os.getenv("DEVICE_LOCATION_NAME", ""))
+    # Where the device sits, for a station that does not move. Used only when the readings
+    # themselves carry no position: indoors the GPS never gets a fix, so latitude and
+    # longitude arrive null and nothing downstream can place the device -- no segment, no
+    # forecast, no map marker. The rows stay null, which is the truth about the sensor;
+    # this is the deployment's known location, supplied separately.
+    device_lat: float | None = field(default_factory=lambda: _coord("DEVICE_LAT"))
+    device_lon: float | None = field(default_factory=lambda: _coord("DEVICE_LON"))
     history_device_ids: list[str] = field(default_factory=lambda: _list("HISTORY_DEVICE_IDS", "MOBILE_001"))
     train_device_ids: list[str] = field(default_factory=lambda: _list("TRAIN_DEVICE_IDS", "MOBILE_001"))
     history_days: int = field(default_factory=lambda: int(os.getenv("HISTORY_DAYS", "180")))

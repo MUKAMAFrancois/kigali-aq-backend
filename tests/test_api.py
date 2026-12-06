@@ -208,3 +208,42 @@ def test_export_readings_is_csv_with_both_clocks(client):
 
     assert client.get("/export/readings.csv", params={"range": "nonsense"}).status_code == 422
     assert client.get("/export/readings.csv", params={"range": "all"}).status_code == 200
+
+
+def test_a_station_with_no_gps_forecasts_at_its_configured_position():
+    """A fixed station indoors never gets a fix, so every row has latitude null.
+
+    Without a configured position there is nowhere to forecast for and the service says so;
+    with one it forecasts at the station. The position is a fallback, not a default — the
+    readings are still asked first, which is why the mobile device's own tests are unaffected.
+    """
+    cache.clear()
+    store = CsvStore(settings.csv_path, settings.local_state_dir)
+    sim = DeviceSimulator("C4", "BLIND_001", seed=2)
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    rows = []
+    for k in range(140, 0, -1):
+        r = sim.reading(now - timedelta(seconds=30 * k))
+        if r is None:
+            continue
+        r["latitude"] = r["longitude"] = None
+        rows.append(r)
+    store.insert_readings(rows)
+    svc = main.build_service(store)
+
+    lat, lon = settings.device_lat, settings.device_lon
+    try:
+        settings.device_lat = settings.device_lon = None
+        with pytest.raises(Exception) as blind:
+            svc.forecast_all("BLIND_001")
+        assert "GPS" in str(blind.value)
+
+        cache.clear()
+        settings.device_lat, settings.device_lon = -1.9581262, 30.0642276   # the lab
+        out = svc.forecast_all("BLIND_001")
+        assert out["location"]["corridor_id"] == "C4"
+        assert out["location"]["dist_to_segment_m"] < 150
+        assert len(out["forecasts"]) == 4
+    finally:
+        settings.device_lat, settings.device_lon = lat, lon
+        cache.clear()
