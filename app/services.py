@@ -12,7 +12,7 @@ from aqml.geo import snap_readings
 from aqml.qc import gap_report, run_qc
 
 from .cache import cache
-from .store import clean_json
+from .store import READING_COLUMNS, clean_json
 
 log = logging.getLogger("aq.api")
 CORRIDOR_NAMES = {"C1": "Nyabugogo – Gikomero", "C2": "Kimironko – Remera", "C3": "Downtown – Kicukiro",
@@ -288,6 +288,40 @@ class ApiService:
                 "bin": rule,
                 "observed": observed, "track": track, "track_scores": _pair_scores(track),
                 "series": series, "summary": summary}
+
+    # Windows the export offers. "all" is bounded by HISTORY_DAYS rather than being
+    # truly unbounded: the table also holds the training series, and an export that
+    # silently grew to every row ever stored would be a surprise on a free plan.
+    EXPORT_RANGES = {"1d": 1, "1w": 7, "1m": 31, "all": None}
+
+    def export_readings(self, device_id: str, range_key: str = "1d") -> tuple[str, str]:
+        """Readings as CSV text, with the filename to offer it under.
+
+        Deliberately the raw rows, not the QC'd ones the charts use. An export is for
+        working on the data elsewhere — a spreadsheet, R, a supervisor's inbox — and
+        the first question asked of it is usually about the readings the dashboard
+        chose not to draw. Filtering here would answer that question by hiding it.
+
+        Both times are written: `datetime` in UTC exactly as stored, and
+        `datetime_kigali` beside it. Storage is UTC on purpose, but a column of UTC
+        alone invites someone to read 15:35 as an afternoon figure when the device
+        recorded it at 17:35 local, and that error is invisible once the file has
+        been opened in Excel and the timezone forgotten.
+        """
+        if range_key not in self.EXPORT_RANGES:
+            raise NotFound(f"unknown range {range_key!r}; use one of {', '.join(self.EXPORT_RANGES)}")
+        now = utcnow()
+        days = self.EXPORT_RANGES[range_key] or self.s.history_days
+        df = self.store.fetch_readings([device_id], start=now - pd.Timedelta(days=days), end=now)
+
+        cols = list(READING_COLUMNS)
+        if df.empty:
+            df = pd.DataFrame(columns=cols)
+        out = df[cols].copy()
+        local = pd.to_datetime(out["datetime"], utc=True).dt.tz_convert(self.s.timezone)
+        out.insert(cols.index("datetime") + 1, "datetime_kigali", local.dt.strftime("%Y-%m-%d %H:%M:%S"))
+        name = f"{device_id}_{range_key}_{now.strftime('%Y%m%d-%H%M')}.csv"
+        return out.to_csv(index=False, lineterminator="\n"), name
 
     def diurnal(self) -> dict:
         p = self.history_passes()

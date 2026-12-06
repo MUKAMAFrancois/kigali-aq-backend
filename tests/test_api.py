@@ -1,4 +1,6 @@
 """Every endpoint against the CSV store: synthetic history + 70 minutes of simulated live data."""
+import csv
+import io
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
@@ -183,3 +185,26 @@ def test_forecast_history_track_is_one_line_with_the_shortest_lead(client):
     ahead = [p for p in d["track"] if pd.Timestamp(p["target_time"]) > pd.Timestamp(d["generated_at"])]
     if len(ahead) > 1:
         assert ahead[-1]["lead_h"] >= ahead[0]["lead_h"]
+
+
+def test_export_readings_is_csv_with_both_clocks(client):
+    """An export is for working on the data elsewhere, so it carries the raw rows and
+    says what the local time was: a column of UTC alone gets misread once the file is
+    open in a spreadsheet and the timezone forgotten."""
+    r = client.get("/export/readings.csv", params={"range": "1d"})
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/csv")
+    assert ".csv" in r.headers["content-disposition"]
+
+    rows = list(csv.DictReader(io.StringIO(r.text)))
+    assert rows, "the fixture device has readings in the last day"
+    head = rows[0]
+    for c in ("device_id", "datetime", "datetime_kigali", "pm25", "pressure"):
+        assert c in head
+    utc = pd.Timestamp(head["datetime"])
+    local = pd.Timestamp(head["datetime_kigali"]).tz_localize("Africa/Kigali")
+    assert abs((utc - local).total_seconds()) < 1          # same instant, two clocks
+    assert local.hour == (utc.tz_convert("Africa/Kigali")).hour
+
+    assert client.get("/export/readings.csv", params={"range": "nonsense"}).status_code == 422
+    assert client.get("/export/readings.csv", params={"range": "all"}).status_code == 200
