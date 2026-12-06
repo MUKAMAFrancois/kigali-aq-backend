@@ -41,7 +41,7 @@ class Settings:
     model_refresh_minutes: float = field(default_factory=lambda: float(os.getenv("MODEL_REFRESH_MINUTES", "15")))
     save_predictions: bool = field(default_factory=lambda: _bool("SAVE_PREDICTIONS", True))
     # web
-    allowed_origins: list[str] = field(default_factory=lambda: _list("ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:4173,https://kigali-aq-dashboard.netlify.app"))
+    allowed_origins: list[str] = field(default_factory=lambda: _list("ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:4173,https://kigali-aq-dashboard.vercel.app,https://kigali-aq-dashboard.netlify.app"))
     timezone: str = "Africa/Kigali"
     cache_seconds_forecast: int = 300
     cache_seconds_history: int = 600
