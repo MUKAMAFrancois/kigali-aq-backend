@@ -111,6 +111,12 @@ class ApiService:
             return build_passes(df, self.s.timezone, self.model.forecaster.cfg.gap_break_s)
         return cache.get_or_set(("passes", self.model.version), self.s.cache_seconds_history, build)
 
+    def _configured_position(self) -> tuple[float, float] | None:
+        """The station's position from configuration, when both halves are set."""
+        if self.s.device_lat is None or self.s.device_lon is None:
+            return None
+        return self.s.device_lat, self.s.device_lon
+
     def _location(self, lat, lon) -> dict:
         idx = self.model.forecaster.index
         i, d = idx.nearest([lat], [lon])
@@ -150,7 +156,14 @@ class ApiService:
         out = {"device_id": device_id, "last_seen": seen.isoformat(),
                "seconds_since": r((utcnow() - seen).total_seconds(), 0)}
         out["status"] = "online" if out["seconds_since"] < 120 else "stale" if out["seconds_since"] <= 900 else "offline"
-        out.update(self._location(lat, lon) if pd.notna(lat) else {"lat": None, "lon": None})
+        fixed = self._configured_position()
+        if pd.notna(lat):
+            out.update(self._location(lat, lon), position_source="gps")
+        elif fixed:
+            # No fix in two hours of readings, but the station is not going anywhere.
+            out.update(self._location(*fixed), position_source="configured")
+        else:
+            out.update({"lat": None, "lon": None, "position_source": None})
         return out
 
     def latest_readings(self, device_id: str, minutes: int) -> dict:
@@ -176,7 +189,18 @@ class ApiService:
         raw = self.store.fetch_readings([device_id], start=gen - pd.Timedelta(days=8), end=gen)
         if raw.empty:
             raise NotFound(f"no recent readings for device {device_id}")
-        t = m.forecaster.forecast(raw, lat=lat, lon=lon, now=gen)
+        # Passing lat/lon overrides whatever the readings say, so the configured position is a
+        # fallback and never a default: it is used only once the forecaster has looked and found
+        # no usable fix. That covers coordinates that are missing and ones QC threw out (null
+        # island, outside the study area), which a "are they null?" test ahead of time would not.
+        try:
+            t = m.forecaster.forecast(raw, lat=lat, lon=lon, now=gen)
+        except ValueError as e:
+            fixed = self._configured_position()
+            if lat is not None or lon is not None or not fixed or "GPS" not in str(e):
+                raise
+            log.info("no usable fix for %s; forecasting at the configured position", device_id)
+            t = m.forecaster.forecast(raw, lat=fixed[0], lon=fixed[1], now=gen)
         loc = self._location(t["lat"].iloc[0], t["lon"].iloc[0])
         forecasts = [{"horizon_h": int(x.horizon_h), "target_time": x.target_time.isoformat(),
                       "predicted_pm25": r(x.predicted_pm25), "lower": r(x.lower), "upper": r(x.upper),

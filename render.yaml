@@ -17,6 +17,13 @@ services:
         value: registry
       - key: DEVICE_ID
         value: AQ_Station
+      # Where the station sits: UR College of Science and Technology, KN 3 Avenue, Kigali.
+      # The device is indoors and its GPS never fixes, so the readings carry no position
+      # and this is what places it on a road segment.
+      - key: DEVICE_LAT
+        value: "-1.9581262"
+      - key: DEVICE_LON
+        value: "30.0642276"
       - key: HISTORY_DEVICE_IDS
         value: MOBILE_001
       - key: SUPABASE_URL
