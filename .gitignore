@@ -37,6 +37,11 @@ data/live.csv
 .DS_Store
 Thumbs.db
 
+# ---- scratch ----
+# API responses saved while testing from the repo root
+/*.json
+!package.json
+
 # ---- personal ----
 run.md
 data/
