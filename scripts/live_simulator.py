@@ -294,7 +294,7 @@ def main(argv=None):
     git history and give it a device id that is clearly not the station.
     """
     raise SystemExit(
-        "live_simulator is disabled: the real device airquality-station01 is sending.\n"
+        "live_simulator is disabled: the real device AQ_Station is sending.\n"
         "Readings now come from the hardware only. See the docstring in this file."
     )
 
