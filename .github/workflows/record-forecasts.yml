@@ -46,7 +46,7 @@ jobs:
       - name: Ask for a forecast, which records it
         env:
           API: ${{ vars.API_URL || 'https://kigali-aq-backend.onrender.com' }}
-          DEVICE: ${{ vars.DEVICE_ID || 'airquality-station01' }}
+          DEVICE: ${{ vars.DEVICE_ID || 'AQ_Station' }}
         run: |
           set -u
           code=000
