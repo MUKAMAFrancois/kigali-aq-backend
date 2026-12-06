@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import PlainTextResponse
 
 from . import __version__
 from . import schemas as S
@@ -139,6 +140,24 @@ async def forecast_history(device_id: str = Query(default=settings.device_id),
                            hours: float = Query(24, gt=0, le=168),
                            ahead: float = Query(24, ge=0, le=72)):
     return await run(svc().forecast_history, device_id, hours, ahead)
+
+
+@app.get("/export/readings.csv", tags=["history"], response_class=PlainTextResponse,
+         responses={200: {"content": {"text/csv": {}}, "description": "Readings as CSV"}})
+async def export_readings(device_id: str = Query(default=settings.device_id),
+                          range: str = Query("1d", pattern="^(1d|1w|1m|all)$")):
+    """Readings as a CSV download, raw rather than quality-controlled.
+
+    Not cached: an export is asked for when someone wants the data as it is right
+    now, and serving them a copy from ten minutes ago would be the one thing they
+    did not ask for.
+    """
+    csv, name = await run(svc().export_readings, device_id, range)
+    return PlainTextResponse(csv, media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                      # the browser reads the filename off the response, so it
+                                      # must survive CORS to a dashboard on another origin
+                                      "Access-Control-Expose-Headers": "Content-Disposition"})
 
 
 @app.get("/profiles/diurnal", response_model=S.Diurnal, tags=["history"])
