@@ -187,7 +187,14 @@ def run_qc(df: pd.DataFrame, cfg: Config, bbox: tuple[float, float, float, float
     gps_missing = lat.isna() | lon.isna()
     null_island = (lat.abs() < 1e-6) & (lon.abs() < 1e-6)      # the classic "no fix" position
     in_area = lat.between(lat_min, lat_max) & lon.between(lon_min, lon_max)
-    frozen = _run_length(df[["latitude", "longitude"]].fillna(-999), df["session_id"]) >= cfg.gps_stuck_n
+    # A supplied position cannot be a stuck receiver. The frozen check exists to catch a
+    # module that latched onto a stale fix and kept repeating it, which is a real failure
+    # on a device that moves; a station filled in from its known location repeats the same
+    # coordinates by construction, and rejecting it for that would throw away every row a
+    # fixed device will ever produce. Only a position the device measured can freeze.
+    supplied = (df["position_source"].eq("configured") if "position_source" in df.columns
+                else pd.Series(False, index=df.index))
+    frozen = (_run_length(df[["latitude", "longitude"]].fillna(-999), df["session_id"]) >= cfg.gps_stuck_n) & ~supplied
     plausible = ~gps_missing & ~null_island & in_area & ~frozen
 
     # implied speed between consecutive fixes, within one session. The session guard is

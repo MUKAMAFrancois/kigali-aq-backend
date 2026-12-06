@@ -34,7 +34,15 @@ create table if not exists public.air_quality_readings (
   temperature real,                       -- degC
   humidity    real,                       -- %
   pressure    real,                       -- hPa (~840 at Kigali's altitude, not 1013)
+  -- Whether the position above was measured or assumed. A stationary device's GPS
+  -- may never fix (AQ_Station is indoors), and section 1b fills those rows in from
+  -- its known location so they are usable downstream. This column is what keeps
+  -- that from being mistaken for a working GPS: 'gps' means the device reported it,
+  -- 'configured' means we did, null means there is no position at all.
+  position_source text,
   constraint air_quality_readings_pk primary key (device_id, datetime),
+  constraint air_quality_readings_position_source
+    check (position_source is null or position_source in ('gps', 'configured')),
   -- A device whose clock is wrong is worse than a device that is silent. On
   -- 2026-12-03 the station stored 37 readings stamped 1933-11-25 — a two-digit year
   -- read into the wrong century. Nothing failed: the rows inserted, returned 201, and
@@ -85,6 +93,60 @@ drop trigger if exists air_quality_readings_snap on public.air_quality_readings;
 create trigger air_quality_readings_snap
   before insert or update of datetime on public.air_quality_readings
   for each row execute function public.snap_datetime_to_grid();
+
+-- ---------------------------------------------------------------------------
+-- 1b. Where a stationary device sits, and filling it in.
+--
+-- A device that does not move can still be placed when its GPS never fixes, and
+-- a row with no position is worth very little: QC cannot validate it, it snaps to
+-- no road segment, it joins no pass, and it trains nothing. So for devices listed
+-- here -- and only those -- an incoming row with no position gets the known one.
+--
+-- Only listed devices, because a device that genuinely moves must keep its nulls:
+-- stamping a fixed position on MOBILE_001's rows, which lose their fix in traffic
+-- and under cover, would invent data rather than recover it.
+-- ---------------------------------------------------------------------------
+create table if not exists public.device_positions (
+  device_id  text primary key,
+  latitude   double precision not null,
+  longitude  double precision not null,
+  note       text,
+  updated_at timestamptz not null default now()
+);
+alter table public.device_positions enable row level security;
+
+-- SECURITY DEFINER because the device inserts as `anon`, which has no rights on
+-- device_positions and must not be given any; without it the lookup would find
+-- nothing and the fill would silently never happen.
+create or replace function public.fill_station_position() returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  pos public.device_positions%rowtype;
+begin
+  if new.latitude is not null and new.longitude is not null then
+    new.position_source := coalesce(new.position_source, 'gps');
+    return new;
+  end if;
+
+  select * into pos from public.device_positions where device_id = new.device_id;
+  if found then
+    new.latitude  := pos.latitude;
+    new.longitude := pos.longitude;
+    new.position_source := 'configured';
+  else
+    new.position_source := null;        -- a moving device with no fix: null is the truth
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists air_quality_readings_position on public.air_quality_readings;
+create trigger air_quality_readings_position
+  before insert or update of latitude, longitude on public.air_quality_readings
+  for each row execute function public.fill_station_position();
 
 -- ---------------------------------------------------------------------------
 -- 2. Forecasts issued by the API (for "recent forecast accuracy" and audits)
@@ -156,6 +218,7 @@ create policy "device can insert readings"
 -- ---------------------------------------------------------------------------
 grant usage on schema public to anon, authenticated, service_role;
 grant select, insert, update, delete on all tables in schema public to service_role;
+grant select, insert, update, delete on public.device_positions to service_role;
 grant usage, select on all sequences in schema public to service_role;
 grant insert on public.air_quality_readings to anon;
 grant usage on all sequences in schema public to anon;

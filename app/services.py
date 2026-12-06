@@ -12,6 +12,7 @@ from aqml.geo import snap_readings
 from aqml.qc import gap_report, run_qc
 
 from .cache import cache
+from aqml.data import OPTIONAL_COLUMNS
 from .store import READING_COLUMNS, clean_json
 
 log = logging.getLogger("aq.api")
@@ -27,6 +28,18 @@ class NotFound(Exception):
 
 def utcnow() -> pd.Timestamp:
     return pd.Timestamp(datetime.now(timezone.utc))
+
+
+def _fix_rate(df: pd.DataFrame) -> float | None:
+    """Share of readings whose position the device measured itself.
+
+    None, not 0.0, when the column is absent: a store written before migrate_v6 does
+    not know the answer, and reporting zero fixes would be as wrong as reporting all
+    of them.
+    """
+    if "position_source" not in df.columns:
+        return None
+    return r((df["position_source"] == "gps").mean(), 3)
 
 
 def r(v, d=1):
@@ -338,7 +351,10 @@ class ApiService:
         days = self.EXPORT_RANGES[range_key] or self.s.history_days
         df = self.store.fetch_readings([device_id], start=now - pd.Timedelta(days=days), end=now)
 
-        cols = list(READING_COLUMNS)
+        # position_source rides along when the store has it: an export that says where
+        # the device was without saying whether it measured that is not a record anyone
+        # can check later.
+        cols = list(READING_COLUMNS) + [c for c in OPTIONAL_COLUMNS if c in df.columns]
         if df.empty:
             df = pd.DataFrame(columns=cols)
         out = df[cols].copy()
@@ -392,7 +408,8 @@ class ApiService:
             return {**base, "freshness_s": r((utcnow() - last["event_time"]).total_seconds(), 0),
                     "completeness_pct": None, "expected_rows": 0, "observed_rows": 0,
                     "gap_count": 0, "missing_rows": 0, "longest_gap_s": None,
-                    "completeness_series": [], "gps_valid_rate": None, "flags_last_hour": {}}
+                    "completeness_series": [], "gps_valid_rate": None,
+                    "position_fix_rate": None, "flags_last_hour": {}}
 
         cov = gap_report(df, cfg)
         gaps = cov["gaps"]
@@ -412,6 +429,12 @@ class ApiService:
             "longest_gap_s": gaps["longest_gap_s"],
             "completeness_series": series,
             "gps_valid_rate": r(df["gps_valid"].mean(), 3),
+            # Not the same question as gps_valid_rate, and the difference is the point.
+            # A stationary device whose rows are filled in from its known location has a
+            # usable position on every row, so gps_valid_rate reads 1.0 while the GPS has
+            # never once locked. This counts the fixes the device actually reported, which
+            # is what the reliability claim in objective 2 rests on.
+            "position_fix_rate": _fix_rate(df),
             "flags_last_hour": {"pm_invalid": int((~df["pm_valid"]).sum()),
                                 "gps_invalid": int((~df["gps_valid"]).sum()),
                                 "weather_invalid": int((~df["weather_valid"]).sum())},

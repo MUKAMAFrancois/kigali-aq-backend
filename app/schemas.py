@@ -181,6 +181,11 @@ class SystemHealth(Open):
     longest_gap_s: Optional[float] = None
     completeness_series: list[dict]
     gps_valid_rate: Optional[float] = None
+    # Share of rows whose position the device actually measured. Distinct from
+    # gps_valid_rate, which asks whether the position is usable: a stationary device
+    # filled in from its known location has a usable position on every row and a fix
+    # on none. Null when the store predates the position_source column.
+    position_fix_rate: Optional[float] = None
     flags_last_hour: dict
     api_version: str
     model_version: str

@@ -11,6 +11,11 @@ READING_COLUMNS = ["device_id", "datetime", "corridor", "latitude", "longitude",
                    "pm25", "pm10", "so2", "co2", "co", "no2",
                    "temperature", "humidity", "pressure"]
 
+# Columns the table may carry that the pipeline does not require. A Supabase export
+# has position_source; the synthetic CSV does not and must not be made to, so these
+# are preserved when present and never invented when absent.
+OPTIONAL_COLUMNS = ["position_source"]
+
 NUMERIC_COLUMNS = ["latitude", "longitude", "pm25", "pm10", "so2", "co2", "co", "no2",
                    "temperature", "humidity", "pressure"]
 
@@ -62,6 +67,9 @@ def prepare_readings(df: pd.DataFrame, *, strict: bool = False) -> pd.DataFrame:
         df[c] = pd.to_numeric(df[c], errors="coerce")
     for c in ("device_id", "corridor"):
         df[c] = df[c].astype("string")
+    for c in OPTIONAL_COLUMNS:
+        if c in df.columns:
+            df[c] = df[c].astype("string")
     df["event_time"] = df["datetime"]
     return df
 

@@ -13,7 +13,7 @@ import httpx
 import numpy as np
 import pandas as pd
 
-from aqml.data import READING_COLUMNS, prepare_readings
+from aqml.data import OPTIONAL_COLUMNS, READING_COLUMNS, prepare_readings
 
 PAGE = 1000
 READINGS_TABLE = "air_quality_readings"
@@ -25,8 +25,16 @@ def iso(t) -> str:
 
 def normalise_readings(df: pd.DataFrame) -> pd.DataFrame:
     """Same dtypes whatever the source: UTC timestamps on the 30 s grid, numeric values,
-    plus the pipeline's `event_time` alias."""
-    return prepare_readings(df)[READING_COLUMNS + ["event_time"]]
+    plus the pipeline's `event_time` alias.
+
+    Optional columns survive only if the source had them. A Supabase export carries
+    position_source; the synthetic CSV does not, and a frame that never had it must
+    not grow an all-null one -- "we do not know" and "the device had no fix" are
+    different answers and only the first should be silent.
+    """
+    out = prepare_readings(df)
+    keep = READING_COLUMNS + [c for c in OPTIONAL_COLUMNS if c in out.columns] + ["event_time"]
+    return out[keep]
 
 
 class SupabaseError(RuntimeError):
@@ -87,7 +95,11 @@ class SupabaseStore:
                 return rows
 
     def fetch_readings(self, device_ids, start=None, end=None, limit=None, newest_first=False) -> pd.DataFrame:
-        params = {"select": ",".join(READING_COLUMNS), "device_id": f"in.({','.join(device_ids)})",
+        # select=* rather than a column list: position_source only exists once
+        # migrate_v6 has been run, and naming a column PostgREST does not know is a
+        # 400 that would take every reading down until the SQL is applied. The
+        # normaliser decides what to keep, so extra columns cost nothing here.
+        params = {"select": "*", "device_id": f"in.({','.join(device_ids)})",
                   "order": f"datetime.{'desc' if newest_first else 'asc'}"}
         cond = []
         if start is not None:
@@ -97,7 +109,7 @@ class SupabaseStore:
         if cond:
             params["and"] = f"({','.join(cond)})"
         rows = self._select(READINGS_TABLE, params, limit)
-        df = normalise_readings(pd.DataFrame(rows, columns=READING_COLUMNS))
+        df = normalise_readings(pd.DataFrame(rows) if rows else pd.DataFrame(columns=READING_COLUMNS))
         return df.sort_values("datetime").reset_index(drop=True)
 
     def insert_rows(self, table: str, rows: list[dict], on_conflict: str | None = None, ignore_duplicates=True):
