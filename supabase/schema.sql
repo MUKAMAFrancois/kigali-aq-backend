@@ -34,15 +34,7 @@ create table if not exists public.air_quality_readings (
   temperature real,                       -- degC
   humidity    real,                       -- %
   pressure    real,                       -- hPa (~840 at Kigali's altitude, not 1013)
-  -- Whether the position above was measured or assumed. A stationary device's GPS
-  -- may never fix (AQ_Station is indoors), and section 1b fills those rows in from
-  -- its known location so they are usable downstream. This column is what keeps
-  -- that from being mistaken for a working GPS: 'gps' means the device reported it,
-  -- 'configured' means we did, null means there is no position at all.
-  position_source text,
   constraint air_quality_readings_pk primary key (device_id, datetime),
-  constraint air_quality_readings_position_source
-    check (position_source is null or position_source in ('gps', 'configured')),
   -- A device whose clock is wrong is worse than a device that is silent. On
   -- 2026-12-03 the station stored 37 readings stamped 1933-11-25 — a two-digit year
   -- read into the wrong century. Nothing failed: the rows inserted, returned 201, and
@@ -126,18 +118,17 @@ as $$
 declare
   pos public.device_positions%rowtype;
 begin
+  -- A position the device sent always wins.
   if new.latitude is not null and new.longitude is not null then
-    new.position_source := coalesce(new.position_source, 'gps');
     return new;
   end if;
 
+  -- Otherwise fill it in, but only for a listed device. A moving device with no
+  -- fix finds nothing here and keeps its nulls: null is the truth for it.
   select * into pos from public.device_positions where device_id = new.device_id;
   if found then
     new.latitude  := pos.latitude;
     new.longitude := pos.longitude;
-    new.position_source := 'configured';
-  else
-    new.position_source := null;        -- a moving device with no fix: null is the truth
   end if;
   return new;
 end;

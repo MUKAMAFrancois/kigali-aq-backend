@@ -27,8 +27,8 @@ def normalise_readings(df: pd.DataFrame) -> pd.DataFrame:
     """Same dtypes whatever the source: UTC timestamps on the 30 s grid, numeric values,
     plus the pipeline's `event_time` alias.
 
-    Optional columns survive only if the source had them. A Supabase export carries
-    position_source; the synthetic CSV does not, and a frame that never had it must
+    Optional columns survive only if the frame had them. The table never stores
+    position_source (the API derives it in memory), and a frame that never had it must
     not grow an all-null one -- "we do not know" and "the device had no fix" are
     different answers and only the first should be silent.
     """
@@ -95,10 +95,9 @@ class SupabaseStore:
                 return rows
 
     def fetch_readings(self, device_ids, start=None, end=None, limit=None, newest_first=False) -> pd.DataFrame:
-        # select=* rather than a column list: position_source only exists once
-        # migrate_v6 has been run, and naming a column PostgREST does not know is a
-        # 400 that would take every reading down until the SQL is applied. The
-        # normaliser decides what to keep, so extra columns cost nothing here.
+        # select=* rather than a column list: naming a column PostgREST does not know
+        # is a 400 that would take every reading down. The normaliser decides what to
+        # keep, so extra columns cost nothing here.
         params = {"select": "*", "device_id": f"in.({','.join(device_ids)})",
                   "order": f"datetime.{'desc' if newest_first else 'asc'}"}
         cond = []

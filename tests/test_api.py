@@ -252,41 +252,49 @@ def test_a_station_with_no_gps_forecasts_at_its_configured_position():
 def test_a_filled_in_position_is_not_counted_as_a_gps_fix():
     """The station's rows carry a position it never measured, and health must say so.
 
-    migrate_v6 writes the station's known location into rows whose GPS never fixed and
-    marks them position_source='configured'. That makes them usable -- they validate,
-    they snap to a segment, they can train -- which is the whole point, and also the
-    trap: every position is now plausible, so gps_valid_rate reads 1.0 for a receiver
-    that has never locked. position_fix_rate is the one that still tells the truth, and
-    the reliability claim in objective 2 depends on the two not being confused.
+    migrate_v6 writes the lab's location into rows whose GPS has no fix, and adds no
+    column to the table. That makes the rows usable -- they validate, they snap to a
+    segment -- which is the whole point, and also the trap: every position is now
+    plausible, so gps_valid_rate reads 1.0 for a receiver that has never locked. The API
+    tells a filled row from a fix by its coordinates being exactly the configured ones,
+    so position_fix_rate still tells the truth.
     """
-    cache.clear()
-    store = CsvStore(settings.csv_path, settings.local_state_dir)
-    sim = DeviceSimulator("C4", "FILLED_001", seed=3)
-    now = datetime.now(timezone.utc).replace(microsecond=0)
-    rows = []
-    for k in range(140, 0, -1):
-        r = sim.reading(now - timedelta(seconds=30 * k))
-        if r is None:
-            continue
-        # what the trigger leaves behind: the lab's position on every row, and the
-        # column that remembers the device did not supply it
-        r["latitude"], r["longitude"] = -1.9581262, 30.0642276
-        r["position_source"] = "configured"
-        rows.append(r)
-    store.insert_readings(rows)
-    svc = main.build_service(store)
+    lab = (-1.9581262, 30.0642276)
+    saved = settings.device_id, settings.device_lat, settings.device_lon
+    try:
+        settings.device_id = "FILLED_001"
+        settings.device_lat, settings.device_lon = lab
+        cache.clear()
+        store = CsvStore(settings.csv_path, settings.local_state_dir)
+        sim = DeviceSimulator("C4", "FILLED_001", seed=3)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        rows = []
+        for k in range(140, 0, -1):
+            r = sim.reading(now - timedelta(seconds=30 * k))
+            if r is None:
+                continue
+            if k > 20:      # what the trigger leaves behind: the lab's position, nothing else
+                r["latitude"], r["longitude"] = lab
+            rows.append(r)  # the last 20 keep the simulator's own fix, as if the GPS locked
+        store.insert_readings(rows)
+        svc = main.build_service(store)
 
-    health = svc.system_health("FILLED_001")
-    assert health["gps_valid_rate"] == 1.0          # usable
-    assert health["position_fix_rate"] == 0.0       # measured
+        health = svc.system_health("FILLED_001")
+        assert health["gps_valid_rate"] > 0.95                  # usable
+        assert 0 < health["position_fix_rate"] < 0.25           # measured: only the real fixes
+        # the newest position is a real fix, and it takes priority over the lab
+        status = svc.device_status("FILLED_001")
+        assert status["position_source"] == "gps"
+        assert (status["lat"], status["lon"]) != (round(lab[0], 6), round(lab[1], 6))
 
-    csv_text, _ = svc.export_readings("FILLED_001", "1d")
-    head = next(csv.DictReader(io.StringIO(csv_text)))
-    assert head["position_source"] == "configured"
+        # the export is the table, and the table has no position_source column
+        csv_text, _ = svc.export_readings("FILLED_001", "1d")
+        assert "position_source" not in next(csv.DictReader(io.StringIO(csv_text)))
 
-    # A store that predates the column answers "I don't know", not "none".
-    cache.clear()
-    plain = CsvStore(settings.csv_path, settings.local_state_dir)
-    plain.insert_readings([{k: v for k, v in r.items() if k != "position_source"} for r in rows])
-    assert main.build_service(plain).system_health("FILLED_001")["position_fix_rate"] is None
-    cache.clear()
+        # Without a configured position nothing can be told apart: "unknown", not "none".
+        settings.device_lat = settings.device_lon = None
+        cache.clear()
+        assert main.build_service(store).system_health("FILLED_001")["position_fix_rate"] is None
+    finally:
+        settings.device_id, settings.device_lat, settings.device_lon = saved
+        cache.clear()

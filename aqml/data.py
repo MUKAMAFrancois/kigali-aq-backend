@@ -11,9 +11,9 @@ READING_COLUMNS = ["device_id", "datetime", "corridor", "latitude", "longitude",
                    "pm25", "pm10", "so2", "co2", "co", "no2",
                    "temperature", "humidity", "pressure"]
 
-# Columns the table may carry that the pipeline does not require. A Supabase export
-# has position_source; the synthetic CSV does not and must not be made to, so these
-# are preserved when present and never invented when absent.
+# Columns a frame may carry that the pipeline does not require. position_source is not
+# in the table: the API derives it in memory (measured fix vs filled-in station
+# position) before QC. Preserved when present and never invented when absent.
 OPTIONAL_COLUMNS = ["position_source"]
 
 NUMERIC_COLUMNS = ["latitude", "longitude", "pm25", "pm10", "so2", "co2", "co", "no2",

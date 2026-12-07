@@ -33,9 +33,9 @@ def utcnow() -> pd.Timestamp:
 def _fix_rate(df: pd.DataFrame) -> float | None:
     """Share of readings whose position the device measured itself.
 
-    None, not 0.0, when the column is absent: a store written before migrate_v6 does
-    not know the answer, and reporting zero fixes would be as wrong as reporting all
-    of them.
+    position_source is derived by _mark_position_source, never stored. None, not 0.0,
+    when it could not be derived (no configured position to compare against):
+    reporting zero fixes would be as wrong as reporting all of them.
     """
     if "position_source" not in df.columns:
         return None
@@ -94,7 +94,36 @@ class ApiService:
 
     def _qc(self, raw: pd.DataFrame) -> pd.DataFrame:
         fc = self.model.forecaster
-        df, _ = run_qc(raw, fc.cfg, bbox=fc.index.bbox(fc.cfg.gps_bbox_margin_deg))
+        df, _ = run_qc(self._mark_position_source(raw), fc.cfg, bbox=fc.index.bbox(fc.cfg.gps_bbox_margin_deg))
+        return df
+
+    def _mark_position_source(self, raw: pd.DataFrame) -> pd.DataFrame:
+        """Tell measured positions from filled-in ones, without a column in the table.
+
+        The readings table stays exactly the proposal's 14 columns, so it cannot say which
+        positions the database trigger supplied. A filled row carries the configured
+        coordinates exactly, to the 7th decimal; a real GPS fix lands on them by chance
+        about as often as twice on the same centimetre. So on the live device, a row at
+        exactly the configured position is 'configured', any other position is 'gps', and
+        no position is null. Derived here, in memory, and never written back.
+
+        Without a configured position nothing can be told apart and the frame is returned
+        untouched, so position_fix_rate answers "unknown" rather than guessing.
+        """
+        fixed = self._configured_position()
+        if fixed is None or raw.empty:
+            return raw
+        df = raw.copy()
+        has = df["latitude"].notna() & df["longitude"].notna()
+        lat = pd.to_numeric(df["latitude"], errors="coerce").to_numpy(dtype=float)
+        lon = pd.to_numeric(df["longitude"], errors="coerce").to_numpy(dtype=float)
+        at_station = (has & df["device_id"].eq(self.s.device_id)
+                      & np.isclose(lat, fixed[0], rtol=0, atol=1e-7)
+                      & np.isclose(lon, fixed[1], rtol=0, atol=1e-7))
+        src = pd.Series(pd.NA, index=df.index, dtype="string")
+        src[has] = "gps"
+        src[at_station] = "configured"
+        df["position_source"] = src
         return df
 
     def device_readings(self, device_id: str, minutes: float, now=None) -> pd.DataFrame:
@@ -171,7 +200,9 @@ class ApiService:
         out["status"] = "online" if out["seconds_since"] < 120 else "stale" if out["seconds_since"] <= 900 else "offline"
         fixed = self._configured_position()
         if pd.notna(lat):
-            out.update(self._location(lat, lon), position_source="gps")
+            # a row the trigger filled in has a usable position the device never measured
+            src = g["position_source"].iloc[-1] if len(g) and "position_source" in g.columns else None
+            out.update(self._location(lat, lon), position_source=src if isinstance(src, str) else "gps")
         elif fixed:
             # No fix in two hours of readings, but the station is not going anywhere.
             out.update(self._location(*fixed), position_source="configured")
@@ -351,9 +382,8 @@ class ApiService:
         days = self.EXPORT_RANGES[range_key] or self.s.history_days
         df = self.store.fetch_readings([device_id], start=now - pd.Timedelta(days=days), end=now)
 
-        # position_source rides along when the store has it: an export that says where
-        # the device was without saying whether it measured that is not a record anyone
-        # can check later.
+        # The export is the table's columns. position_source is derived in memory by
+        # _mark_position_source and never stored, so it is not part of the export.
         cols = list(READING_COLUMNS) + [c for c in OPTIONAL_COLUMNS if c in df.columns]
         if df.empty:
             df = pd.DataFrame(columns=cols)
