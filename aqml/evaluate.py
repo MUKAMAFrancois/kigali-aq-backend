@@ -3,7 +3,8 @@
   regression   RMSE, MAE, MAPE, sMAPE, MBE (mean bias error = mean of predicted - observed), R2
   intervals    coverage and mean width of the 95% prediction interval
   alerts       AQI category accuracy and macro-F1; per class precision / recall / F1 and the
-               confusion matrix (aqi_report)
+               confusion matrix; and the alert itself (PM2.5 at or above the "Unhealthy for
+               sensitive groups" threshold): precision, recall, F1 (aqi_report)
   skill        1 - RMSE / RMSE(persistence), per split and horizon
 
 plus breakdowns by corridor and by input age.
@@ -20,6 +21,7 @@ AQI_LABELS = ["Good", "Moderate", "Unhealthy for sensitive groups", "Unhealthy",
 AGE_BINS = [-np.inf, 60, 6 * 60, 24 * 60, np.inf]
 AGE_LABELS = ["< 1 h", "1-6 h", "6-24 h", "> 24 h"]
 BASELINE = "Persistence"
+ALERT_PM25 = 35.5            # an alert is issued from "Unhealthy for sensitive groups" upwards
 
 
 def aqi_category(pm) -> np.ndarray:
@@ -51,6 +53,21 @@ def regression_metrics(y, p, lo=None, hi=None) -> dict:
     return out
 
 
+def alert_metrics(y, p, threshold: float = ALERT_PM25) -> dict:
+    """The alert as a yes/no decision: is PM2.5 at or above `threshold`? Precision is the share
+    of issued alerts that were right, recall the share of real episodes that were alerted."""
+    yt = np.floor(np.asarray(y, float) * 10) / 10 >= threshold
+    yp = np.floor(np.asarray(p, float) * 10) / 10 >= threshold
+    tp, fp, fn = int(np.sum(yt & yp)), int(np.sum(~yt & yp)), int(np.sum(yt & ~yp))
+    prec = tp / (tp + fp) if tp + fp else np.nan
+    rec = tp / (tp + fn) if tp + fn else np.nan
+    f1 = 2 * prec * rec / (prec + rec) if tp else (0.0 if tp + fp + fn else np.nan)
+    return {"threshold": threshold, "events": int(yt.sum()), "alerts": int(yp.sum()),
+            "TP": tp, "FP": fp, "FN": fn, "TN": int(np.sum(~yt & ~yp)),
+            "precision": float(prec), "recall": float(rec), "F1": float(f1),
+            "accuracy": float(np.mean(yt == yp)) if len(yt) else np.nan}
+
+
 def aqi_report(y, p) -> dict:
     """Alert quality: confusion matrix over the AQI classes that occur, and precision, recall
     and F1 per class. Rows of the matrix are observed classes, columns predicted."""
@@ -62,7 +79,8 @@ def aqi_report(y, p) -> dict:
             "per_class": {c: {"precision": float(prec[i]), "recall": float(rec[i]), "F1": float(f1[i]),
                               "support": int(sup[i])} for i, c in enumerate(labels)},
             "macro_F1": float(np.mean([f1[i] for i, c in enumerate(labels) if sup[i] > 0])) if sup.sum() else np.nan,
-            "accuracy": float(np.mean(ya == pa))}
+            "accuracy": float(np.mean(ya == pa)),
+            "alert": alert_metrics(y, p)}
 
 
 def add_skill(table: pd.DataFrame) -> pd.DataFrame:

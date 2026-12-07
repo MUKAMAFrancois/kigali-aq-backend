@@ -226,6 +226,7 @@ class StateSpaceTS:
         self.param_names = list(res.model.param_names)
         self.loglike = float(res.llf)
         self.aic = float(res.aic)
+        self.bic = float(res.bic)
         return self
 
     def bind(self, passes: pd.DataFrame, enc):

@@ -105,7 +105,70 @@ def aqi_confusion(report: dict, title="AQI categories, test set"):
             ax.text(j, i, int(cm[i, j]), ha="center", va="center", fontsize=9)
     ax.set_xticks(range(len(labels)), names, rotation=30, ha="right"); ax.set_yticks(range(len(labels)), names)
     ax.set_xlabel("predicted"); ax.set_ylabel("observed")
-    ax.set_title(f"{title}
-accuracy {report['accuracy']:.2f} · macro-F1 {report['macro_F1']:.2f}")
+    ax.set_title(f"{title}\naccuracy {report['accuracy']:.2f} · macro-F1 {report['macro_F1']:.2f}")
+    fig.tight_layout()
+    return fig
+
+
+def corridor_boxplot(passes, title="PM2.5 per pass, by corridor"):
+    ks = sorted(passes["corridor_id"].unique())
+    fig, ax = plt.subplots(figsize=(8, 4))
+    ax.boxplot([passes.loc[passes["corridor_id"] == k, "pm25"] for k in ks], showfliers=False)
+    ax.set_xticks(range(1, len(ks) + 1), ks)
+    ax.axhline(15, color="#c62828", ls="--", lw=1, label="WHO 24-h guideline (15)")
+    ax.set_ylabel("PM2.5 (ug/m3)"); ax.set_title(title); ax.legend()
+    return fig
+
+
+def walk_forward(wf: pd.DataFrame, metric="RMSE"):
+    """One panel per horizon: the metric at each rolling origin, one line per model."""
+    hs = sorted(wf["horizon_h"].unique())
+    fig, axes = plt.subplots(1, len(hs), figsize=(4.2 * len(hs), 3.8), sharey=True, squeeze=False)
+    for ax, h in zip(axes[0], hs):
+        d = wf[wf["horizon_h"] == h]
+        for m in [m for m in MODEL_ORDER if m in set(d["model"])]:
+            g = d[d["model"] == m].sort_values("fold")
+            ax.plot(g["fold"], g[metric], marker="o", label=m, color=COLORS.get(m),
+                    ls="--" if m in BASELINES else "-")
+        ax.set_title(f"{h} h ahead"); ax.set_xlabel("origin (fold)"); ax.set_xticks(sorted(d["fold"].unique()))
+    axes[0][0].set_ylabel(f"{metric} (ug/m3)")
+    axes[0][-1].legend(fontsize=8)
+    fig.suptitle(f"Walk-forward validation: {metric} at each rolling origin")
+    fig.tight_layout()
+    return fig
+
+
+def alert_skill(alerts: pd.DataFrame):
+    """Alert precision, recall and F1 of every model per horizon (persistence dashed)."""
+    hs = sorted(alerts["horizon_h"].unique())
+    fig, axes = plt.subplots(1, 3, figsize=(13, 3.8), sharey=True)
+    for ax, k in zip(axes, ["precision", "recall", "F1"]):
+        for m in [m for m in MODEL_ORDER if m in set(alerts["model"])]:
+            g = alerts[alerts["model"] == m].sort_values("horizon_h")
+            ax.plot(g["horizon_h"], g[k], marker="o", label=m, color=COLORS.get(m),
+                    ls="--" if m in BASELINES else "-")
+        ax.set_title(f"alert {k}"); ax.set_xlabel("horizon (h)"); ax.set_xticks(hs); ax.set_ylim(0, 1)
+    axes[-1].legend(fontsize=8)
+    fig.suptitle("Alerts (PM2.5 at or above 35.5 ug/m3), test period")
+    fig.tight_layout()
+    return fig
+
+
+def bsts_components(res, tz="Africa/Kigali", burn_in=48):
+    """The BSTS level over the study period (daily mean of the smoothed level) and its daily
+    cycle (smoothed seasonal component averaged by local hour), from train.ts_results()."""
+    t = pd.DatetimeIndex(res.aq_index).tz_convert(tz)
+    level = pd.Series(np.asarray(res.level["smoothed"]), index=t).iloc[burn_in:]
+    season = pd.Series(np.asarray(res.freq_seasonal[0]["smoothed"]), index=t).iloc[burn_in:]
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(13, 3.8), gridspec_kw={"width_ratios": [2, 1]})
+    daily = level.groupby(level.index.date).mean()
+    a1.plot(pd.to_datetime(daily.index), np.expm1(daily.to_numpy()) * 100, color=COLORS["BSTS"])
+    a1.axhline(0, color="k", lw=0.8)
+    a1.set_ylabel("level vs usual (%)"); a1.set_title("Level: the city above / below its usual PM2.5")
+    prof = season.groupby(season.index.hour).mean()
+    a2.plot(prof.index, np.expm1(prof.to_numpy()) * 100, marker="o", color=COLORS["BSTS"])
+    a2.axhline(0, color="k", lw=0.8)
+    a2.set_xlabel("hour of day (local)"); a2.set_ylabel("effect (%)"); a2.set_title("Daily cycle")
+    a2.set_xticks(range(0, 24, 3))
     fig.tight_layout()
     return fig
