@@ -201,7 +201,10 @@ class ApiService:
         fixed = self._configured_position()
         if pd.notna(lat):
             # a row the trigger filled in has a usable position the device never measured
-            src = g["position_source"].iloc[-1] if len(g) and "position_source" in g.columns else None
+            # Same row the position came from: the newest valid fix in the last two hours,
+            # or, for a device that has gone quiet, its last stored reading.
+            src = (g["position_source"].iloc[-1] if len(g) and "position_source" in g.columns
+                   else last.get("position_source"))
             out.update(self._location(lat, lon), position_source=src if isinstance(src, str) else "gps")
         elif fixed:
             # No fix in two hours of readings, but the station is not going anywhere.

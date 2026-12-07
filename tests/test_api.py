@@ -287,6 +287,23 @@ def test_a_filled_in_position_is_not_counted_as_a_gps_fix():
         assert status["position_source"] == "gps"
         assert (status["lat"], status["lon"]) != (round(lab[0], 6), round(lab[1], 6))
 
+        # A station gone quiet is placed from its last stored reading, which was filled in.
+        settings.device_id = "QUIET_001"
+        quiet = DeviceSimulator("C4", "QUIET_001", seed=4)
+        old = []
+        for k in range(10, 0, -1):
+            r = quiet.reading(now - timedelta(hours=5) - timedelta(seconds=30 * k))
+            if r is not None:
+                r["latitude"], r["longitude"] = lab
+                old.append(r)
+        store.insert_readings(old)
+        cache.clear()
+        gone = main.build_service(store).device_status("QUIET_001")
+        assert gone["status"] == "offline"
+        assert gone["position_source"] == "configured"
+        settings.device_id = "FILLED_001"
+        cache.clear()
+
         # the export is the table, and the table has no position_source column
         csv_text, _ = svc.export_readings("FILLED_001", "1d")
         assert "position_source" not in next(csv.DictReader(io.StringIO(csv_text)))
