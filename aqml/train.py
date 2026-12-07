@@ -1,13 +1,21 @@
 """Training and model selection.
 
+Candidates (thesis Ch. 3): SARIMAX, XGBoost, SVR, BSTS and GPR, against a persistence baseline.
+
 Per horizon:
-  A. fit on train, tune and compare on validation (model selection uses validation only);
+  A. fit on train, tune each model on validation; select (thesis selection order): the models
+     that beat persistence on validation RMSE *and* MAE, then the lowest validation RMSE;
   B. refit the tuned models on train + validation, evaluate once on test;
   C. leave-one-corridor-out: refit without one corridor, test on that corridor (unseen roads);
   D. final model for deployment: chosen model refitted on all data.
+
+The split is chronological, 70 / 15 / 15 of the passes by target time (features.split_passes).
+The two time-series models do not depend on the horizon, so each is fitted once per training
+period and reused for all four horizons.
 """
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 
@@ -16,14 +24,15 @@ import pandas as pd
 
 from .config import Config
 from .data import load_readings, load_segments
-from .evaluate import regression_metrics
+from .evaluate import BASELINE, aqi_report, beats_baseline, regression_metrics
 from .features import (Context, Imputer, build_features, build_passes, feature_columns, fit_encodings,
                        split_passes)
 from .geo import SegmentIndex, snap_readings
-from .models import Baseline, level, make_gpr, make_rf, make_xgb, spread_subsample
+from .models import Baseline, level, make_gpr, make_svr, make_ts, make_xgb
 from .qc import run_qc
 
-LEARNED = ["Random Forest", "XGBoost", "GPR"]
+MODELS = ["SARIMAX", "XGBoost", "SVR", "BSTS", "GPR"]
+TS_MODELS = {"SARIMAX", "BSTS"}
 
 
 @dataclass
@@ -34,6 +43,7 @@ class Prepared:
     index: SegmentIndex
     qc_report: dict
     ctx: Context = field(repr=False, default=None)
+    ts_cache: dict = field(repr=False, default_factory=dict)
 
 
 def prepare(cfg: Config, readings: pd.DataFrame | None = None) -> Prepared:
@@ -61,6 +71,9 @@ class Examples:
     enc: object
     imputer: Imputer
     cols: list
+    fit_p: pd.DataFrame = None          # passes the models are fitted on
+    ctx: Context = None                 # what is known: the time-series models filter its passes
+    key: tuple = ()                     # identifies the fitting data, for the time-series cache
 
 
 def _examples(prep: Prepared, p: pd.DataFrame, h: int, enc, loo: bool, ctx: Context):
@@ -86,27 +99,35 @@ def make_examples(prep: Prepared, h: int, fit_splits, eval_split, exclude_corrid
     Xe, ye, meta = _examples(prep, eval_p, h, enc, False, ctx)
     cols = feature_columns(prep.index)
     imp = Imputer.fit(Xf[cols])
-    return Examples(Xf, yf, imp.transform(Xf, cols), Xe, ye, imp.transform(Xe, cols), meta, enc, imp, cols)
+    return Examples(Xf, yf, imp.transform(Xf, cols), Xe, ye, imp.transform(Xe, cols), meta, enc, imp, cols,
+                    fit_p, ctx, (tuple(sorted(fit_splits)), exclude_corridor))
 
 
-def _baselines():
-    return [Baseline("Persistence", "last_value"), Baseline("Segment-hour average", "seghour_te")]
-
-
-def _fit_learned(name, params, ex: Examples, cfg: Config, n_trees=None, early=False, gpr_n=None):
+def _fit(name, params, ex: Examples, prep: Prepared, n_trees=None, early=False, gpr_n=None):
+    """Fit one candidate. Time-series fits are cached per fitting period, since they do not
+    depend on the horizon; they are then bound to the context's passes for forecasting."""
+    cfg = prep.cfg
+    if name in TS_MODELS:
+        key = (name, json.dumps(params, sort_keys=True), ex.key)
+        m = prep.ts_cache.get(key)
+        if m is None:
+            m = make_ts(name, params, cfg.timezone, cfg.ts_maxiter).fit(ex.fit_p, ex.enc)
+            prep.ts_cache[key] = m
+        return m.bind(ex.ctx.passes, ex.enc)
     base = level(ex.Xf)
-    if name == "Random Forest":
-        m = make_rf(params, cfg.seed).fit(ex.Mf, ex.yf, base)
-    elif name == "XGBoost":
+    if name == "XGBoost":
         if early:
             m = make_xgb(params, cfg.seed, cfg.xgb_max_trees, early_stop=100)
-            m.fit(ex.Mf, ex.yf, base, eval_set=[(ex.Me, ex.ye, level(ex.Xe))], verbose=False)
-        else:
-            m = make_xgb(params, cfg.seed, n_trees).fit(ex.Mf, ex.yf, base, verbose=False)
-    else:
-        m = make_gpr(ex.Mf.shape[1], cfg.seed, max_rows=gpr_n or cfg.gpr_max_train)
-        m.fit(ex.Mf, ex.yf, base)
-    return m
+            return m.fit(ex.Mf, ex.yf, base, eval_set=[(ex.Me, ex.ye, level(ex.Xe))], verbose=False)
+        return make_xgb(params, cfg.seed, n_trees).fit(ex.Mf, ex.yf, base, verbose=False)
+    if name == "SVR":
+        return make_svr(params, cfg.svr_max_train).fit(ex.Mf, ex.yf, base)
+    return make_gpr(ex.Mf.shape[1], cfg.seed, max_rows=gpr_n or cfg.gpr_max_train).fit(ex.Mf, ex.yf, base)
+
+
+def _grids(cfg: Config) -> dict:
+    return {"SARIMAX": cfg.sarimax_grid, "XGBoost": cfg.xgb_grid, "SVR": cfg.svr_grid,
+            "BSTS": cfg.bsts_grid, "GPR": [{}]}
 
 
 def _rows(split, h, name, ex: Examples, pred, lo, hi):
@@ -118,29 +139,37 @@ def _rows(split, h, name, ex: Examples, pred, lo, hi):
     return d
 
 
+def select(val: dict) -> tuple[str, bool]:
+    """Thesis selection order: beat persistence on RMSE and MAE, then the lowest RMSE. If no
+    model beats persistence the lowest RMSE is still deployed, and the flag says so."""
+    ok = [n for n in MODELS if n in val and beats_baseline(val[n], val[BASELINE])]
+    pool = ok or [n for n in MODELS if n in val]
+    return min(pool, key=lambda n: val[n]["RMSE"]), bool(ok)
+
+
 def run_horizon(prep: Prepared, h: int, log=print) -> dict:
     cfg, t0 = prep.cfg, time.time()
-    out = {"horizon_h": h, "params": {}, "val": {}, "test": {}, "interval_q": {}}
+    out = {"horizon_h": h, "params": {}, "val": {}, "test": {}, "interval_q": {}, "aqi": {}}
     preds = []
+    persistence = Baseline()
 
     # ---- A. validation: tune ------------------------------------------------------------
     ex = make_examples(prep, h, ["train"], "val")
     out["n_train"], out["n_val"] = len(ex.yf), len(ex.ye)
-    for b in _baselines():
-        p, _, _ = b.predict(ex.Xe)
-        out["val"][b.name] = regression_metrics(ex.ye, p)
-        preds.append(_rows("val", h, b.name, ex, p, None, None))
-    candidates = {"Random Forest": cfg.rf_grid, "XGBoost": cfg.xgb_grid, "GPR": [{}]}
-    fitted = {}
-    for name, grid in candidates.items():
+    p, _, _ = persistence.predict(ex.Xe)
+    out["val"][BASELINE] = regression_metrics(ex.ye, p)
+    preds.append(_rows("val", h, BASELINE, ex, p, None, None))
+    for name, grid in _grids(cfg).items():
         best = None
         for params in grid:
-            m = _fit_learned(name, params, ex, cfg, early=True)
+            m = _fit(name, params, ex, prep, early=True)
             p, lo, hi = m.predict(ex.Xe, ex.Me)
             rmse = regression_metrics(ex.ye, p)["RMSE"]
             if best is None or rmse < best[0]:
                 best = (rmse, params, m)
         rmse, params, m = best
+        if name in TS_MODELS:                       # the grid loop left a different spec bound
+            m.bind(ex.ctx.passes, ex.enc)
         m.calibrate_interval(ex.Xe, ex.Me, ex.ye, cfg.pi_level)
         if name == "XGBoost":
             params = {**params, "n_trees": int(m.est.best_iteration) + 1}
@@ -148,26 +177,28 @@ def run_horizon(prep: Prepared, h: int, log=print) -> dict:
         p, lo, hi = m.predict(ex.Xe, ex.Me)
         out["val"][name] = regression_metrics(ex.ye, p, lo, hi)
         preds.append(_rows("val", h, name, ex, p, lo, hi))
-        fitted[name] = m
-    chosen = min(LEARNED, key=lambda n: out["val"][n]["RMSE"])
-    out["chosen"] = chosen
+    chosen, beats = select(out["val"])
+    out["chosen"], out["chosen_beats_persistence"] = chosen, beats
     log(f"  h={h:>2}: validation RMSE " + ", ".join(f"{n} {out['val'][n]['RMSE']:.2f}" for n in out["val"])
-        + f" -> chosen {chosen}")
+        + f" -> chosen {chosen}" + ("" if beats else " (none beat persistence on RMSE and MAE)"))
 
     # ---- B. test: refit on train + validation, evaluate once ------------------------------
     ex = make_examples(prep, h, ["train", "val"], "test")
     out["n_test"] = len(ex.ye)
-    for b in _baselines():
-        p, _, _ = b.predict(ex.Xe)
-        out["test"][b.name] = regression_metrics(ex.ye, p)
-        preds.append(_rows("test", h, b.name, ex, p, None, None))
-    for name in LEARNED:
+    p, _, _ = persistence.predict(ex.Xe)
+    out["test"][BASELINE] = regression_metrics(ex.ye, p)
+    out["aqi"][BASELINE] = aqi_report(ex.ye, p)
+    preds.append(_rows("test", h, BASELINE, ex, p, None, None))
+    for name in MODELS:
         params = dict(out["params"][name])
         n_trees = params.pop("n_trees", None)
-        m = _fit_learned(name, params, ex, cfg, n_trees=n_trees)
-        m.interval_q = out["interval_q"][name]
+        m = _fit(name, params, ex, prep, n_trees=n_trees)
+        m.pi_level = cfg.pi_level
+        if name not in TS_MODELS:
+            m.interval_q = out["interval_q"][name]
         p, lo, hi = m.predict(ex.Xe, ex.Me)
         out["test"][name] = regression_metrics(ex.ye, p, lo, hi)
+        out["aqi"][name] = aqi_report(ex.ye, p)
         preds.append(_rows("test", h, name, ex, p, lo, hi))
         if name == "XGBoost":
             imp = pd.Series(m.est.feature_importances_, index=ex.cols).sort_values(ascending=False)
@@ -188,12 +219,12 @@ def leave_one_corridor_out(prep: Prepared, h: int, name: str, params: dict) -> p
         ex = make_examples(prep, h, ["train", "val"], "test", exclude_corridor=k)
         if len(ex.ye) == 0:
             continue
-        m = _fit_learned(name, params, ex, cfg, n_trees=n_trees, gpr_n=cfg.gpr_max_train_loco)
+        m = _fit(name, params, ex, prep, n_trees=n_trees, gpr_n=cfg.gpr_max_train_loco)
         p, _, _ = m.predict(ex.Xe, ex.Me)
         r = regression_metrics(ex.ye, p)
-        pers = regression_metrics(ex.ye, _baselines()[0].predict(ex.Xe)[0])
+        pers = regression_metrics(ex.ye, Baseline().predict(ex.Xe)[0])
         rows.append({"horizon_h": h, "corridor_left_out": k, "model": name, "n": r["n"], "MAE": r["MAE"],
-                     "RMSE": r["RMSE"], "bias": r["bias"], "persistence_RMSE": pers["RMSE"]})
+                     "RMSE": r["RMSE"], "MBE": r["MBE"], "persistence_RMSE": pers["RMSE"]})
     return pd.DataFrame(rows)
 
 
@@ -207,9 +238,11 @@ def fit_final(prep: Prepared, h: int, name: str, params: dict, interval_q) -> di
     cols = feature_columns(prep.index)
     imp = Imputer.fit(X[cols])
     ex = Examples(X, y, imp.transform(X, cols), X.iloc[:0], np.array([]), np.empty((0, len(cols))),
-                  pd.DataFrame(), enc, imp, cols)
+                  pd.DataFrame(), enc, imp, cols, allp, prep.ctx, (("all",), None))
     params = dict(params)
     n_trees = params.pop("n_trees", None)
-    m = _fit_learned(name, params, ex, cfg, n_trees=n_trees)
-    m.interval_q = interval_q
+    m = _fit(name, params, ex, prep, n_trees=n_trees)
+    m.pi_level = cfg.pi_level
+    if name not in TS_MODELS:
+        m.interval_q = interval_q
     return {"model": m, "encodings": enc, "imputer": imp, "columns": cols, "n_rows": int(len(y))}

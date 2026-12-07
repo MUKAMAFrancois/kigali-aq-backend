@@ -11,7 +11,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from .features import FEATURES, LOG_FEATURES
+from .features import FEATURES, LOG_FEATURES, split_ranges
 
 
 def _clean(o):
@@ -79,20 +79,30 @@ def save_artifacts(out: Path, cfg, prep, results: list, finals: dict, metrics: p
         "data_file": cfg.readings_file.name, "data_sha256": data_hash,
         "device_ids": sorted(prep.df["device_id"].dropna().unique().tolist()),
         "horizons_h": sorted(finals),
-        "splits": {"train": f"... to {cfg.train_end}", "val": f"{cfg.val_start} to {cfg.val_end}",
-                   "test": f"{cfg.test_start} to {cfg.test_end}"},
+        # chronological, by target time, cut on whole local days (thesis: 70 / 15 / 15)
+        "split_rule": {"train": cfg.train_frac, "val": cfg.val_frac,
+                       "test": round(1 - cfg.train_frac - cfg.val_frac, 4)},
+        "splits": split_ranges(prep.passes),
+        "pi_level": cfg.pi_level,
         "unit_of_prediction": "mean PM2.5 (ug/m3) of one pass over a 250 m road segment",
         # forecasts for target times outside these local hours are extrapolation (no training data)
         "observed_hours_local": [int(np.floor(prep.passes["hour_local"].min())),
                                  int(np.ceil(prep.passes["hour_local"].max()))],
         "features": FEATURES, "log_features": LOG_FEATURES, "corridors": prep.index.corridors,
         "chosen": {str(h): {"model": by_h[h]["chosen"], "params": by_h[h]["params"][by_h[h]["chosen"]],
+                            "beats_persistence": by_h[h].get("chosen_beats_persistence"),
                             "test": by_h[h]["test"][by_h[h]["chosen"]],
                             "trained_rows_final": finals[h]["n_rows"]} for h in sorted(finals)},
         "qc": prep.qc_report,
-        "notes": ["Model chosen per horizon on validation RMSE; final models refitted on all splits.",
-                  "Learned models predict the ratio to the current 7-day level (robust to seasonal drift).",
-                  "Random Forest / XGBoost intervals: empirical 90% from validation residuals; GPR: predictive.",
+        "candidates": ["Persistence", "SARIMAX", "XGBoost", "SVR", "BSTS", "GPR"],
+        "notes": ["Selection per horizon on validation: models that beat persistence on RMSE and MAE, then the "
+                  "lowest RMSE. Final models refitted on all splits.",
+                  "XGBoost, SVR and GPR predict the ratio to the current 7-day level (robust to seasonal drift).",
+                  "SARIMAX and BSTS forecast an hourly city-level series (each pass divided by its segment's typical "
+                  "level), scaled back by the target segment's level. BSTS is a structural time-series model "
+                  "estimated by maximum likelihood (statsmodels UnobservedComponents), not by MCMC.",
+                  f"Intervals: {cfg.pi_level:.0%}. XGBoost and SVR empirical from validation residuals; GPR, "
+                  "SARIMAX and BSTS model-based.",
                   "Trained on SYNTHETIC data: performance is not evidence about real Kigali air quality."],
     }
     (out / "model_card.json").write_text(json.dumps(_clean(card), indent=2))
@@ -100,7 +110,9 @@ def save_artifacts(out: Path, cfg, prep, results: list, finals: dict, metrics: p
     payload = {"models": metrics.to_dict(orient="records"),
                "leave_one_corridor_out": loco.to_dict(orient="records") if len(loco) else [],
                "ground_truth_recovery": truth or {},
-               "xgb_feature_importance": {str(r["horizon_h"]): r.get("xgb_importance", {}) for r in results}}
+               "xgb_feature_importance": {str(r["horizon_h"]): r.get("xgb_importance", {}) for r in results},
+               # test set: confusion matrix and per-class precision / recall / F1, per horizon and model
+               "aqi_test": {str(r["horizon_h"]): r.get("aqi", {}) for r in results}}
     (out / "metrics.json").write_text(json.dumps(_clean(payload), indent=2))
     preds = pd.concat([r["predictions"] for r in results], ignore_index=True)
     preds.to_csv(out / "predictions.csv.gz", index=False)

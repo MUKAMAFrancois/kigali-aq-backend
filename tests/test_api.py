@@ -113,7 +113,7 @@ def test_forecast_history_spans_past_and_future(client):
     assert scored[-1]["error"] == round(scored[-1]["predicted"] - scored[-1]["observed"], 2)
     summary = next(x for x in d["summary"] if x["horizon_h"] == 6)
     assert summary["n"] == len(scored) and summary["pending"] == len(pending)
-    assert summary["MAE"] >= 0 and 0 <= summary["PI90_coverage"] <= 1
+    assert summary["MAE"] >= 0 and 0 <= summary["PI_coverage"] <= 1
 
 
 def test_forecast_history_sub_hour_window_keeps_the_30s_cadence(client):

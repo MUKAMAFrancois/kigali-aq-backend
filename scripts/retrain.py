@@ -7,11 +7,13 @@
 Steps
   1. cutoff = now - LAG days (default 3): late uploads and 24 h targets have arrived by then
   2. load every reading of the training devices (TRAIN_DEVICE_IDS) up to the cutoff
-  3. split by time: test = last 7 days before the cutoff, validation = the 7 days before that,
-     train = everything earlier (all local dates, inclusive)
+  3. split by time, chronologically: 70 / 15 / 15 of the passes (thesis), cut on whole days
   4. full retraining from scratch with the aqml pipeline; model chosen per horizon on validation
-  5. champion (current production model) vs challenger, both scored on the same test week
-     (the champion was trained a week earlier, so it has not seen that week either)
+     (beat persistence on RMSE and MAE, then the lowest RMSE)
+  5. champion (current production model) vs challenger, both scored on the test passes that
+     came *after* the champion's own training data ended -- the only ones neither has seen.
+     With fewer than MIN_NEW_PASSES of those there is nothing fair to compare on, and the
+     champion stays: retraining on the same data must not swap models by chance.
   6. promote if the challenger's mean RMSE is not worse and no horizon is >10% worse
   7. upload the files to the 'models' bucket and record the run in model_registry
 """
@@ -24,7 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -34,30 +36,40 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from aqml.config import Config                                    # noqa: E402
-from aqml.features import build_features                         # noqa: E402
+from aqml.features import build_features, split_ranges           # noqa: E402
 from aqml.pipeline import metrics_table, quick as quick_cfg      # noqa: E402
 from aqml.export import save_artifacts, file_sha256              # noqa: E402
 from aqml.train import fit_final, prepare, run_horizon           # noqa: E402
 from app.model_store import download_version                     # noqa: E402
 from app.settings import settings                                # noqa: E402
 from app.store import make_store                                 # noqa: E402
-from aqml.predict import Forecaster                              # noqa: E402
+from aqml.predict import Forecaster, ready                       # noqa: E402
 
 TZ = "Africa/Kigali"
+MIN_NEW_PASSES = 50
 
 
-def rolling_splits(cutoff: pd.Timestamp, val_days=7, test_days=7) -> dict:
-    end = cutoff.tz_convert(TZ).date()
-    test_start = end - timedelta(days=test_days - 1)
-    val_end = test_start - timedelta(days=1)
-    val_start = val_end - timedelta(days=val_days - 1)
-    return {"train_end": str(val_start - timedelta(days=1)), "val_start": str(val_start), "val_end": str(val_end),
-            "test_start": str(test_start), "test_end": str(end)}
-
-
-def champion_rmse(prep, champ: Forecaster, horizons) -> dict:
-    """RMSE of the production model on this run's test passes, per horizon."""
+def unseen_test(prep, after) -> pd.DataFrame:
+    """Test passes later than `after` (the champion's data_end): unseen by both models."""
     P = prep.passes[prep.passes["split"] == "test"]
+    return P if after is None else P[P["time"] > pd.Timestamp(after)]
+
+
+def challenger_rmse(results, after) -> dict:
+    out = {}
+    for r in results:
+        d = r["predictions"]
+        d = d[(d["split"] == "test") & (d["model"] == r["chosen"])]
+        if after is not None:
+            d = d[d["time"] > pd.Timestamp(after)]
+        if len(d):
+            out[r["horizon_h"]] = float(np.sqrt(np.mean((d["pred"] - d["y"]) ** 2)))
+    return out
+
+
+def champion_rmse(prep, champ: Forecaster, horizons, after=None) -> dict:
+    """RMSE of the production model on this run's unseen test passes, per horizon."""
+    P = unseen_test(prep, after)
     out = {}
     for h in horizons:
         if int(h) not in champ.models:
@@ -67,7 +79,7 @@ def champion_rmse(prep, champ: Forecaster, horizons) -> dict:
         keep = X.attrs["has_history"]
         X, y = X[keep].reset_index(drop=True), P["pm25"].to_numpy()[keep]
         b = champ.models[int(h)]
-        p, _, _ = b["model"].predict(X, b["imputer"].transform(X, b["columns"]))
+        p, _, _ = ready(b["model"], prep.ctx, champ.encodings).predict(X, b["imputer"].transform(X, b["columns"]))
         out[int(h)] = float(np.sqrt(np.mean((p - y) ** 2)))
     return out
 
@@ -97,12 +109,13 @@ def git_sha() -> str | None:
 def summary_md(row, chal, champ, splits) -> str:
     lines = [f"## Retraining {row['model_version']}", "",
              f"- Data: {row['n_readings']:,} readings, {row['n_passes']:,} passes, up to {row['data_end']}",
-             f"- Splits: train to {splits['train_end']} · validation {splits['val_start']}–{splits['val_end']} · "
-             f"test {splits['test_start']}–{splits['test_end']}",
+             "- Splits (70 / 15 / 15): " + " · ".join(f"{k} {v['from']} to {v['to']} ({v['passes']:,} passes)"
+                                                    for k, v in splits.items() if v),
              f"- **Decision: {row['status']}** ({row['decision']})", "",
              "| Horizon | New model | Test RMSE | Production RMSE |", "|---|---|---|---|"]
     for h, v in chal.items():
         lines.append(f"| {h} h | {v['model']} | {v['rmse']:.2f} | {champ.get(h, float('nan')):.2f} |")
+    lines += ["", "RMSE on the test passes neither model was trained on."]
     return "\n".join(lines)
 
 
@@ -113,13 +126,14 @@ def main(argv=None) -> int:
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--min-passes", type=int, default=int(os.getenv("RETRAIN_MIN_PASSES", "300")))
+    ap.add_argument("--min-days", type=int, default=int(os.getenv("RETRAIN_MIN_DAYS", "21")),
+                    help="days of data needed in all; split 70/15/15 (21 -> test of at least 3 days)")
     ap.add_argument("--horizons", help="comma-separated subset, e.g. 1,24 (default: 1,6,12,24)")
     a = ap.parse_args(argv)
 
     store = make_store(settings)
     now = pd.Timestamp(a.now, tz="UTC") if a.now else pd.Timestamp(datetime.now(timezone.utc))
     cutoff = now - pd.Timedelta(days=a.lag_days)
-    splits = rolling_splits(cutoff)
     version = f"aqml-{now:%Y%m%d-%H%M}"
     print(f"Retraining {version}: data up to {cutoff:%Y-%m-%d %H:%M} UTC from {settings.train_device_ids}", flush=True)
 
@@ -133,18 +147,23 @@ def main(argv=None) -> int:
     shutil.copy(settings.local_artifacts / "segments.csv", data_dir / "segments.csv")
 
     cfg = Config(data_dir=data_dir, out_dir=out_dir)
-    for k, v in splits.items():
-        setattr(cfg, k, v)
     if a.quick:
         quick_cfg(cfg)
     cfg.horizons_h = tuple(int(h) for h in a.horizons.split(",")) if a.horizons else (1, 6, 12, 24)
     prep = prepare(cfg)
+    splits = split_ranges(prep.passes)
     counts = prep.passes["split"].value_counts().to_dict()
     print(f"Passes per split: {counts}", flush=True)
     needed = {"train": a.min_passes, "val": a.min_passes // 6, "test": a.min_passes // 6}
     short = {k: counts.get(k, 0) for k, n in needed.items() if counts.get(k, 0) < n}
+    # a 70/15/15 split of a few days would still have passes in every set, but the test period
+    # would be a day or two: too short to judge a model on. Each set needs whole days too.
+    need_days = {"train": round(0.70 * a.min_days), "val": max(1, round(0.15 * a.min_days)),
+                 "test": max(1, round(0.15 * a.min_days))}
+    short.update({f"{k}_days": (splits.get(k) or {}).get("days", 0) for k, n in need_days.items()
+                  if (splits.get(k) or {}).get("days", 0) < n})
     if short:
-        print(f"Not enough data for a fair retraining ({short} < {needed}); production model kept."); return 0
+        print(f"Not enough data for a fair retraining ({short} < {needed} passes, {need_days} days); production model kept."); return 0
 
     results = [run_horizon(prep, h) for h in cfg.horizons_h]
     metrics = metrics_table(results)
@@ -156,16 +175,27 @@ def main(argv=None) -> int:
     (out_dir / "model_card.json").write_text(json.dumps(card, indent=2))
     chal = {r["horizon_h"]: {"model": r["chosen"], "rmse": r["test"][r["chosen"]]["RMSE"]} for r in results}
 
-    champ_rmse, champ_version = {}, None
+    champ_rmse, champ_version, after, why = {}, None, None, None
     prod = store.registry_production()
     if prod:
-        try:
-            path = download_version(store, prod["storage_path"], [r["horizon_h"] for r in results], work / "champion")
-            champ_rmse = champion_rmse(prep, Forecaster.load(path), cfg.horizons_h)
+        after = prod.get("data_end")
+        n_new = len(unseen_test(prep, after))
+        if n_new < MIN_NEW_PASSES:
             champ_version = prod["model_version"]
-        except Exception as e:
-            print(f"Could not score the production model ({e}); comparing without it.")
-    promote, why = decide({h: v["rmse"] for h, v in chal.items()}, champ_rmse or None)
+            promote, why = False, (f"only {n_new} test passes after production's data ended ({after}); "
+                                   "nothing fair to compare on, production kept")
+        else:
+            try:
+                path = download_version(store, prod["storage_path"], [r["horizon_h"] for r in results], work / "champion")
+                champ_rmse = champion_rmse(prep, Forecaster.load(path), cfg.horizons_h, after)
+                champ_version = prod["model_version"]
+            except Exception as e:
+                print(f"Could not score the production model ({e}); comparing without it.")
+    if why is None:
+        if champ_rmse:                      # both scored on the same unseen passes
+            for h, v in challenger_rmse(results, after).items():
+                chal[h]["rmse"] = v
+        promote, why = decide({h: v["rmse"] for h, v in chal.items()}, champ_rmse or None)
 
     row = {"model_version": version, "status": "production" if promote else "rejected",
            "data_start": prep.df["event_time"].min().isoformat(), "data_end": cutoff.isoformat(),

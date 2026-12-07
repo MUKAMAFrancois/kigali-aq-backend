@@ -52,11 +52,11 @@ def _pair_scores(points: list[dict]) -> dict:
     e = np.array([p["error"] for p in points if p["error"] is not None], dtype=float)
     pending = sum(1 for p in points if p["observed"] is None)
     if not e.size:
-        return {"n": 0, "pending": pending, "MAE": None, "RMSE": None, "bias": None, "PI90_coverage": None}
+        return {"n": 0, "pending": pending, "MAE": None, "RMSE": None, "bias": None, "PI_coverage": None}
     scored = [p for p in points if p["observed"] is not None and p["lower"] is not None]
     cov = np.mean([p["lower"] <= p["observed"] <= p["upper"] for p in scored]) if scored else None
     return {"n": int(e.size), "pending": pending, "MAE": r(np.abs(e).mean(), 2),
-            "RMSE": r(np.sqrt((e ** 2).mean()), 2), "bias": r(e.mean(), 2), "PI90_coverage": r(cov, 3)}
+            "RMSE": r(np.sqrt((e ** 2).mean()), 2), "bias": r(e.mean(), 2), "PI_coverage": r(cov, 3)}
 
 
 def _best_available(points: list[dict]) -> list[dict]:

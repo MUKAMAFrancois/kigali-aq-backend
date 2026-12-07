@@ -14,7 +14,9 @@ def test_first_run_promotes_then_second_run_compares():
     assert retrain.main(["--now", "2026-11-11T02:00", "--quick", "--horizons", "1,24"]) == 0
     reg = registry()
     assert len(reg) == 1 and reg[0]["status"] == "production" and reg[0]["decision"] == "no production model yet"
-    assert reg[0]["metrics"]["splits"]["test_end"] == "2026-11-08"
+    splits = reg[0]["metrics"]["splits"]          # chronological 70 / 15 / 15, up to the cutoff
+    assert splits["train"]["to"] < splits["val"]["from"] <= splits["val"]["to"] < splits["test"]["from"]
+    assert splits["test"]["to"] <= "2026-11-08"
     assert (settings.local_state_dir / "storage" / reg[0]["storage_path"] / "models" / "model_h1.joblib").exists()
 
     assert retrain.main(["--now", "2026-11-18T02:00", "--quick", "--horizons", "1,24"]) == 0

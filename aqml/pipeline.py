@@ -30,8 +30,11 @@ def metrics_table(results: list) -> pd.DataFrame:
 
 def quick(cfg: Config) -> Config:
     cfg.horizons_h = (1, 24)
-    cfg.rf_grid = cfg.rf_grid[:1]
     cfg.xgb_grid = cfg.xgb_grid[:2]
+    cfg.svr_grid = cfg.svr_grid[:1]
+    cfg.sarimax_grid = cfg.sarimax_grid[:1]
+    cfg.bsts_grid = cfg.bsts_grid[:1]
+    cfg.svr_max_train = 3000
     cfg.gpr_max_train = 300
     cfg.gpr_max_train_loco = 200
     return cfg

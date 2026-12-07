@@ -26,12 +26,10 @@ class Config:
     out_dir: Path | None = None
     timezone: str = "Africa/Kigali"
     horizons_h: tuple[int, ...] = (1, 6, 12, 24)
-    # chronological splits by the TARGET time (local dates, inclusive)
-    train_end: str = "2026-10-10"
-    val_start: str = "2026-10-11"
-    val_end: str = "2026-10-31"
-    test_start: str = "2026-11-01"
-    test_end: str = "2026-11-15"
+    # Chronological split by the TARGET time (thesis: 70 / 15 / 15), cut on whole local days.
+    # The test share is whatever is left after these two.
+    train_frac: float = 0.70
+    val_frac: float = 0.15
     seed: int = 42
     snap_max_m: float = 150.0          # reading belongs to a segment if within this distance of its centre
     gps_max_kmh: float = 80.0          # implied speed between fixes above this = GPS jump
@@ -64,10 +62,29 @@ class Config:
     # Matches the longest modelled outage: longer than this counts as "not collecting"
     # (transit, a break, overnight) rather than as lost data.
     idle_break_s: float = 1800.0
-    rf_grid: list = field(default_factory=lambda: [
-        {"n_estimators": 150, "max_depth": 14, "min_samples_leaf": 5, "max_samples": 0.6},
-        {"n_estimators": 150, "max_depth": None, "min_samples_leaf": 10, "max_samples": 0.6},
+    # ---- candidate models (thesis): SARIMAX, XGBoost, SVR, BSTS, GPR vs persistence ----------
+    svr_grid: list = field(default_factory=lambda: [
+        {"C": 1.0, "epsilon": 0.05, "gamma": "scale"},
+        {"C": 3.0, "epsilon": 0.05, "gamma": "scale"},
+        {"C": 10.0, "epsilon": 0.1, "gamma": "scale"},
     ])
+    svr_max_train: int = 6000          # kernel SVR is O(n^2) in memory: a spread subsample above this
+    # SARIMAX on the hourly city-level series: (p, d, q) x (P, D, Q, 24). Exogenous terms are
+    # the calendar flags known in advance (weekend, rush hour), so a forecast never needs a
+    # weather forecast it does not have.
+    sarimax_grid: list = field(default_factory=lambda: [
+        {"order": [1, 0, 0], "seasonal_order": [1, 0, 0, 24]},
+        {"order": [1, 0, 1], "seasonal_order": [1, 0, 1, 24]},
+        {"order": [2, 0, 1], "seasonal_order": [1, 0, 1, 24]},
+    ])
+    # Structural time series (the BSTS candidate): local level (+ optional slope) and a daily
+    # cycle as a few harmonics, plus the same calendar regressors.
+    bsts_grid: list = field(default_factory=lambda: [
+        {"level": "local level", "harmonics": 3},
+        {"level": "local level", "harmonics": 6},
+        {"level": "local linear trend", "harmonics": 3},
+    ])
+    ts_maxiter: int = 200
     xgb_grid: list = field(default_factory=lambda: [
         {"max_depth": 4, "learning_rate": 0.05, "subsample": 0.8, "colsample_bytree": 0.8, "min_child_weight": 5},
         {"max_depth": 6, "learning_rate": 0.05, "subsample": 0.8, "colsample_bytree": 0.8, "min_child_weight": 5},
@@ -77,7 +94,7 @@ class Config:
     xgb_max_trees: int = 2000
     gpr_max_train: int = 500           # exact GPR is O(n^3): a spread subsample is used
     gpr_max_train_loco: int = 300
-    pi_level: float = 0.90
+    pi_level: float = 0.95             # thesis: 95% prediction intervals
 
     def __post_init__(self):
         if self.data_dir is None:

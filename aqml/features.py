@@ -78,12 +78,31 @@ def build_passes(df: pd.DataFrame, tz: str, gap_break_s: float = 90.0) -> pd.Dat
 
 
 def split_passes(p: pd.DataFrame, cfg) -> pd.Series:
-    d = pd.to_datetime(p["date_local"])
+    """Chronological train / validation / test split by target time, as fractions of the passes
+    (thesis: 70 / 15 / 15). Cuts fall on whole local days, so no day is shared between two
+    splits: the leave-same-day-out encodings and a day's weather both rely on that."""
     s = pd.Series("none", index=p.index)
-    s[d <= cfg.train_end] = "train"
-    s[(d >= cfg.val_start) & (d <= cfg.val_end)] = "val"
-    s[(d >= cfg.test_start) & (d <= cfg.test_end)] = "test"
-    return s
+    if p.empty:
+        return s
+    per_day = p.groupby("date_local").size().sort_index()
+    share = per_day.cumsum() / per_day.sum()
+    val_from = cfg.train_frac
+    test_from = cfg.train_frac + cfg.val_frac
+    # a day belongs to the split in which it *ends*; the first day always trains
+    day_split = pd.Series(np.select([share <= val_from + 1e-9, share <= test_from + 1e-9], ["train", "val"], "test"),
+                          index=per_day.index)
+    day_split.iloc[0] = "train"
+    return p["date_local"].map(day_split).fillna("none")
+
+
+def split_ranges(p: pd.DataFrame) -> dict:
+    """The local dates each split actually covers, for the model card and the thesis."""
+    out = {}
+    for k in ("train", "val", "test"):
+        d = p.loc[p["split"] == k, "date_local"]
+        out[k] = {"from": str(d.min()), "to": str(d.max()), "days": int(d.nunique()), "passes": int(len(d))} \
+            if len(d) else None
+    return out
 
 
 # -------------------------------------------------------------------------------- encodings
@@ -156,6 +175,7 @@ class Context:
         w = df[df["weather_valid"]].sort_values("event_time")
         self.wt = unix_seconds(w["event_time"])
         self.temp, self.rh = w["temperature"].to_numpy(float), w["humidity"].to_numpy(float)
+        self.passes = passes                     # the time-series models build their hourly series from these
         self.pass_t, self.pass_y = {}, {}
         for s, g in passes.sort_values("time").groupby("segment_id"):
             self.pass_t[s] = unix_seconds(g["time"])
@@ -242,6 +262,11 @@ def build_features(ctx: Context, enc, index: SegmentIndex, *, target_utc, cutoff
         X[col] = place[col].to_numpy()
     X["last_age_min"] = X["last_age_min"].clip(upper=AGE_CAP_MIN)
     X["seg_last_age_h"] = X["seg_last_age_h"].clip(upper=AGE_CAP_MIN / 60)
+    # Not features (feature_columns leaves them out): the time-series models forecast from the
+    # cutoff to the target, so they need both moments. Columns rather than attrs, because
+    # attrs do not follow the row filtering done on the table afterwards.
+    X["_cutoff_s"] = c
+    X["_target_s"] = unix_seconds(target_utc)
     X.attrs["segment_id"] = place["segment_id"].to_numpy()
     X.attrs["corridor_id"] = place["corridor_id"].to_numpy()
     X.attrs["has_history"] = st["has_history"]

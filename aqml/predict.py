@@ -11,6 +11,7 @@ in_observed_hours = False, because the models have never seen those hours.
 """
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
@@ -24,6 +25,18 @@ from .evaluate import aqi_category
 from .features import Context, build_features, build_passes
 from .geo import SegmentIndex, snap_readings
 from .qc import run_qc
+
+
+def ready(model, ctx: Context, encodings):
+    """A time-series model forecasts from a series, not from the feature row: run its Kalman
+    filter over the passes in this context first. Feature-table models need nothing.
+
+    A shallow copy is bound, never the loaded model itself: the API answers requests on a
+    thread pool, and two requests binding one shared object would forecast from each other's
+    series."""
+    if getattr(model, "kind", None) == "ts":
+        return copy.copy(model).bind(ctx.passes, encodings)
+    return model
 
 
 def load_bundle(models_dir: Path, h) -> dict:
@@ -74,7 +87,7 @@ class Forecaster:
             X = build_features(ctx, self.encodings, self.index, target_utc=[target], cutoff_utc=[now],
                                lat=[lat], lon=[lon], tz=self.cfg.timezone)
             M = bundle["imputer"].transform(X, bundle["columns"])
-            p, lo, hi = bundle["model"].predict(X, M)
+            p, lo, hi = ready(bundle["model"], ctx, self.encodings).predict(X, M)
             hour = target.tz_convert(self.cfg.timezone)
             hour = hour.hour + hour.minute / 60
             inside = bool(h0 <= hour < h1)
@@ -108,7 +121,7 @@ class Forecaster:
         X = build_features(ctx, self.encodings, self.index, target_utc=[target] * len(seg), cutoff_utc=[now] * len(seg),
                            segment_ids=seg["segment_id"].to_numpy(), tz=self.cfg.timezone)
         b = self.models[int(horizon)]
-        p, lo, hi = b["model"].predict(X, b["imputer"].transform(X, b["columns"]))
+        p, lo, hi = ready(b["model"], ctx, self.encodings).predict(X, b["imputer"].transform(X, b["columns"]))
         return pd.DataFrame({"segment_id": seg["segment_id"].to_numpy(), "predicted_pm25": p,
                              "lower": lo if lo is not None else np.nan, "upper": hi if hi is not None else np.nan})
 

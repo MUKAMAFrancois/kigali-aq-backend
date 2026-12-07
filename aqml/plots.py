@@ -7,9 +7,10 @@ import pandas as pd
 
 from .evaluate import AGE_LABELS, age_bucket
 
-MODEL_ORDER = ["Persistence", "Segment-hour average", "Random Forest", "XGBoost", "GPR"]
-COLORS = {"Persistence": "#9e9e9e", "Segment-hour average": "#bdbdbd", "Random Forest": "#2e7d32",
-          "XGBoost": "#ef6c00", "GPR": "#6a1b9a"}
+MODEL_ORDER = ["Persistence", "SARIMAX", "XGBoost", "SVR", "BSTS", "GPR"]
+BASELINES = ["Persistence"]
+COLORS = {"Persistence": "#9e9e9e", "SARIMAX": "#1565c0", "XGBoost": "#ef6c00", "SVR": "#2e7d32",
+          "BSTS": "#00838f", "GPR": "#6a1b9a"}
 
 
 def passes_map(passes, index, title="Road-segment passes, coloured by mean PM2.5"):
@@ -35,8 +36,8 @@ def metric_by_horizon(metrics: pd.DataFrame, metric="RMSE", split="test"):
     t = metrics[metrics["split"] == split].pivot(index="horizon_h", columns="model", values=metric)
     fig, ax = plt.subplots(figsize=(9, 4.5))
     for m in [m for m in MODEL_ORDER if m in t]:
-        ax.plot(t.index, t[m], marker="o", lw=2.5 if m not in MODEL_ORDER[:2] else 1.2,
-                ls="-" if m not in MODEL_ORDER[:2] else "--", color=COLORS[m], label=m)
+        ax.plot(t.index, t[m], marker="o", lw=1.2 if m in BASELINES else 2.5,
+                ls="--" if m in BASELINES else "-", color=COLORS[m], label=m)
     ax.set_xticks(t.index); ax.set_xlabel("forecast horizon (h)"); ax.set_ylabel(metric)
     ax.set_title(f"{split.title()} {metric} by horizon"); ax.legend()
     return fig
@@ -88,4 +89,23 @@ def importance(imp: dict, top=15, title="XGBoost feature importance"):
     s = pd.Series(imp).sort_values().tail(top)
     fig, ax = plt.subplots(figsize=(7, 5))
     s.plot(kind="barh", ax=ax, color=COLORS["XGBoost"]); ax.set_title(title)
+    return fig
+
+
+def aqi_confusion(report: dict, title="AQI categories, test set"):
+    """Confusion matrix from evaluate.aqi_report: rows observed, columns predicted."""
+    labels = report["labels"]
+    short = {"Unhealthy for sensitive groups": "USG", "Very unhealthy": "Very unh."}
+    names = [short.get(l, l) for l in labels]
+    cm = np.asarray(report["confusion"])
+    fig, ax = plt.subplots(figsize=(1.1 * len(labels) + 2, 1.1 * len(labels) + 1.5))
+    ax.imshow(cm, cmap="Greens")
+    for i in range(len(labels)):
+        for j in range(len(labels)):
+            ax.text(j, i, int(cm[i, j]), ha="center", va="center", fontsize=9)
+    ax.set_xticks(range(len(labels)), names, rotation=30, ha="right"); ax.set_yticks(range(len(labels)), names)
+    ax.set_xlabel("predicted"); ax.set_ylabel("observed")
+    ax.set_title(f"{title}
+accuracy {report['accuracy']:.2f} · macro-F1 {report['macro_F1']:.2f}")
+    fig.tight_layout()
     return fig
