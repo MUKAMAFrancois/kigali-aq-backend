@@ -198,10 +198,10 @@ class StateSpaceTS:
         self._state = None
 
     # -- model ----------------------------------------------------------------------------
-    def _model(self, series: pd.Series):
+    def _model(self, series: pd.Series, with_exog: bool = True):
         from statsmodels.tsa.statespace.sarimax import SARIMAX
         from statsmodels.tsa.statespace.structural import UnobservedComponents
-        exog = calendar_exog(series.index, self.tz)        # named columns -> named coefficients
+        exog = calendar_exog(series.index, self.tz) if with_exog else None   # named columns -> named coefficients
         y = pd.Series(series.to_numpy(float))
         if self.name == "SARIMAX":
             return SARIMAX(y, exog=exog, order=tuple(self.spec["order"]),
@@ -236,9 +236,19 @@ class StateSpaceTS:
             self._state = None
             return self
         series = series.loc[series.first_valid_index():]
+        beta_idx = [i for col in TS_EXOG for i, n in enumerate(self.param_names) if n == col or n == f"beta.{col}"]
+        if len(beta_idx) != len(TS_EXOG):
+            raise RuntimeError(f"{self.name}: calendar coefficients not found among {self.param_names}")
+        self._beta = self.params[beta_idx]
+        # The calendar effect enters only the observation, so filtering y - x.beta with the same
+        # model minus its regressors gives the same states. Doing it this way matters live: a
+        # few hours of a device's series can have a constant calendar column (all weekday, all
+        # rush hour), which statsmodels refuses next to SARIMAX's constant.
+        resid = series - calendar_exog(series.index, self.tz)[TS_EXOG].to_numpy() @ self._beta
+        rest = np.delete(self.params, beta_idx)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            fr = self._model(series).filter(self.params).filter_results
+            fr = self._model(resid, with_exog=False).filter(rest).filter_results
         last = lambda a: a[..., -1] if a.ndim == 3 else a
         R, Q = last(fr.selection), last(fr.state_cov)
         self._state = {
@@ -249,10 +259,6 @@ class StateSpaceTS:
             "c": fr.state_intercept[:, -1] if fr.state_intercept.ndim == 2 else fr.state_intercept,
             "RQR": R @ Q @ R.T, "H": float(last(fr.obs_cov)[0, 0]),
         }
-        self._beta = np.array([self.params[i] for col in TS_EXOG
-                               for i, n in enumerate(self.param_names) if n == col or n == f"beta.{col}"])
-        if len(self._beta) != len(TS_EXOG):
-            raise RuntimeError(f"{self.name}: calendar coefficients not found among {self.param_names}")
         self._steps = {}
         return self
 
@@ -289,7 +295,9 @@ class StateSpaceTS:
                 mu[rows] = a @ ZT + s["Z"] @ ck + x[rows] @ self._beta
                 var[rows] = np.einsum("j,njk,k->n", ZT, P, ZT) + s["Z"] @ Qk @ s["Z"] + s["H"]
         # no history before the cutoff: the segment's typical level, with the training spread
-        var = np.where(np.isnan(var), np.nanmax(var) if np.isfinite(var).any() else 1.0, var)
+        # (z_range holds the 0.5 and 99.5% quantiles of the training ratios: about +-2.58 sd)
+        z_sd = (self.z_range[1] - self.z_range[0]) / (2 * _zq(0.99))
+        var = np.where(np.isnan(var), max(z_sd ** 2 - self.pass_var, 0.0), var)
         z = np.clip(mu, *self.z_range)
         sd = np.sqrt(var + self.pass_var)
         zq = _zq(self.pi_level)
