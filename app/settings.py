@@ -46,7 +46,7 @@ class Settings:
     csv_path: Path = field(default_factory=lambda: Path(os.getenv("CSV_PATH", str(ROOT / "data" / "air_quality_readings.csv"))))
     local_state_dir: Path = field(default_factory=lambda: Path(os.getenv("LOCAL_STATE_DIR", str(ROOT / ".local_state"))))
     # devices
-    device_id: str = field(default_factory=lambda: os.getenv("DEVICE_ID", "AQ_Station"))           # live device on the dashboard
+    device_id: str = field(default_factory=lambda: os.getenv("DEVICE_ID", "MOBILE_001"))           # live device on the dashboard
     device_location_name: str = field(default_factory=lambda: os.getenv("DEVICE_LOCATION_NAME", ""))
     # Where the device sits, for a station that does not move. Used only when the readings
     # themselves carry no position: indoors the GPS never gets a fix, so latitude and
