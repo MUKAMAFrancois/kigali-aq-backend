@@ -360,9 +360,8 @@ class ApiService:
                 "observed": observed, "track": track, "track_scores": _pair_scores(track),
                 "series": series, "summary": summary}
 
-    # Windows the export offers. "all" is bounded by HISTORY_DAYS rather than being
-    # truly unbounded: the table also holds the training series, and an export that
-    # silently grew to every row ever stored would be a surprise on a free plan.
+    # Windows the export offers. "all" is every row stored for the device, from the
+    # first one on: all readings share one device id, so "all" is the whole series.
     EXPORT_RANGES = {"1d": 1, "1w": 7, "1m": 31, "all": None}
 
     def export_readings(self, device_id: str, range_key: str = "1d") -> tuple[str, str]:
@@ -382,8 +381,9 @@ class ApiService:
         if range_key not in self.EXPORT_RANGES:
             raise NotFound(f"unknown range {range_key!r}; use one of {', '.join(self.EXPORT_RANGES)}")
         now = utcnow()
-        days = self.EXPORT_RANGES[range_key] or self.s.history_days
-        df = self.store.fetch_readings([device_id], start=now - pd.Timedelta(days=days), end=now)
+        days = self.EXPORT_RANGES[range_key]
+        start = None if days is None else now - pd.Timedelta(days=days)
+        df = self.store.fetch_readings([device_id], start=start, end=now)
 
         # The export is the table's columns. position_source is derived in memory by
         # _mark_position_source and never stored, so it is not part of the export.

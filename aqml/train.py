@@ -9,6 +9,11 @@ Per horizon:
   C. leave-one-corridor-out: refit without one corridor, test on that corridor (unseen roads);
   D. final model for deployment: chosen model refitted on all data.
 
+For the report: every tuning candidate's validation score is kept (`tuning`), XGBoost's
+test-set SHAP values are summarised (`xgb_shap`), walk_forward() re-scores the tuned models
+from several rolling origins inside train + validation, and ts_results() refits a time-series
+model to read its coefficients and components.
+
 The split is chronological, 70 / 15 / 15 of the passes by target time (features.split_passes).
 The two time-series models do not depend on the horizon, so each is fitted once per training
 period and reused for all four horizons.
@@ -28,7 +33,7 @@ from .evaluate import BASELINE, aqi_report, beats_baseline, regression_metrics
 from .features import (Context, Imputer, build_features, build_passes, feature_columns, fit_encodings,
                        split_passes)
 from .geo import SegmentIndex, snap_readings
-from .models import Baseline, level, make_gpr, make_svr, make_ts, make_xgb
+from .models import Baseline, hourly_series, level, make_gpr, make_svr, make_ts, make_xgb, xgb
 from .qc import run_qc
 
 MODELS = ["SARIMAX", "XGBoost", "SVR", "BSTS", "GPR"]
@@ -149,7 +154,7 @@ def select(val: dict) -> tuple[str, bool]:
 
 def run_horizon(prep: Prepared, h: int, log=print) -> dict:
     cfg, t0 = prep.cfg, time.time()
-    out = {"horizon_h": h, "params": {}, "val": {}, "test": {}, "interval_q": {}, "aqi": {}}
+    out = {"horizon_h": h, "params": {}, "val": {}, "test": {}, "interval_q": {}, "aqi": {}, "tuning": []}
     preds = []
     persistence = Baseline()
 
@@ -164,7 +169,12 @@ def run_horizon(prep: Prepared, h: int, log=print) -> dict:
         for params in grid:
             m = _fit(name, params, ex, prep, early=True)
             p, lo, hi = m.predict(ex.Xe, ex.Me)
-            rmse = regression_metrics(ex.ye, p)["RMSE"]
+            score = regression_metrics(ex.ye, p)
+            rmse = score["RMSE"]
+            out["tuning"].append({"horizon_h": h, "model": name, "params": json.dumps(params, sort_keys=True),
+                                  "val_RMSE": rmse, "val_MAE": score["MAE"], "val_sMAPE": score["sMAPE"],
+                                  "AIC": getattr(m, "aic", None), "BIC": getattr(m, "bic", None),
+                                  "best_iteration": int(m.est.best_iteration) + 1 if name == "XGBoost" else None})
             if best is None or rmse < best[0]:
                 best = (rmse, params, m)
         rmse, params, m = best
@@ -203,10 +213,84 @@ def run_horizon(prep: Prepared, h: int, log=print) -> dict:
         if name == "XGBoost":
             imp = pd.Series(m.est.feature_importances_, index=ex.cols).sort_values(ascending=False)
             out["xgb_importance"] = imp.round(4).to_dict()
+            out["xgb_shap"] = xgb_shap(m, ex.Me, ex.cols)
     out["predictions"] = pd.concat(preds, ignore_index=True)
     log(f"        test RMSE " + ", ".join(f"{n} {out['test'][n]['RMSE']:.2f}" for n in out["test"])
         + f"  ({time.time() - t0:.0f} s)")
     return out
+
+
+def xgb_shap(m, M: np.ndarray, cols: list) -> dict:
+    """Mean |SHAP value| per feature on the given rows (XGBoost's exact TreeSHAP, no extra
+    package). The model predicts log(PM2.5 / current level), so a value is a feature's average
+    contribution to that log ratio: comparable across features, not in ug/m3."""
+    try:
+        contrib = m.est.get_booster().predict(xgb.DMatrix(M), pred_contribs=True)[:, :-1]   # last column: bias
+    except Exception:
+        return {}
+    return pd.Series(np.abs(contrib).mean(axis=0), index=cols).sort_values(ascending=False).round(5).to_dict()
+
+
+def walk_forward(prep: Prepared, results: list, folds: int = 4, min_fit_frac: float = 0.5,
+                 models: list | None = None, log=print) -> pd.DataFrame:
+    """Rolling-origin (expanding window) evaluation inside train + validation; test is not touched.
+
+    The train + validation days are cut at `folds` origins, the first after `min_fit_frac` of
+    them. At each origin every model is refitted on all days before it, with the settings
+    tuned on validation, and scored on the days up to the next origin. The spread of the
+    scores across origins shows how stable each model is over time."""
+    P = prep.passes
+    tv = P["split"].isin(["train", "val"])
+    days = np.sort(P.loc[tv, "date_local"].unique())
+    first = int(np.ceil(len(days) * min_fit_frac))
+    folds = max(1, min(folds, len(days) - first))
+    edges = np.linspace(first, len(days), folds + 1).round().astype(int)
+    names = [BASELINE] + (models or MODELS)
+    rows = []
+    for k in range(folds):
+        fit_days, ev_days = days[:edges[k]], days[edges[k]:edges[k + 1]]
+        if len(ev_days) == 0 or len(fit_days) == 0:
+            continue
+        split = np.where(tv & P["date_local"].isin(fit_days), "train",
+                         np.where(tv & P["date_local"].isin(ev_days), "val", "none"))
+        sub = Prepared(prep.cfg, prep.df, P.assign(split=split), prep.index, prep.qc_report, prep.ctx)
+        for r in results:
+            h = r["horizon_h"]
+            ex = make_examples(sub, h, ["train"], "val")
+            if len(ex.ye) == 0:
+                continue
+            info = {"fold": k + 1, "fit_from": str(fit_days[0]), "fit_to": str(fit_days[-1]),
+                    "eval_from": str(ev_days[0]), "eval_to": str(ev_days[-1]), "horizon_h": h}
+            for name in names:
+                if name == BASELINE:
+                    p, lo, hi = Baseline().predict(ex.Xe)
+                else:
+                    params = dict(r["params"][name])
+                    n_trees = params.pop("n_trees", None)
+                    m = _fit(name, params, ex, sub, n_trees=n_trees)
+                    m.pi_level = prep.cfg.pi_level
+                    if name not in TS_MODELS:
+                        m.interval_q = r["interval_q"].get(name)
+                    p, lo, hi = m.predict(ex.Xe, ex.Me)
+                rows.append({**info, "model": name, **regression_metrics(ex.ye, p, lo, hi)})
+        log(f"  walk-forward fold {k + 1}/{folds}: fit to {fit_days[-1]}, scored {ev_days[0]} .. {ev_days[-1]}")
+    return pd.DataFrame(rows)
+
+
+def ts_results(prep: Prepared, name: str, params: dict, splits=("train", "val")):
+    """Refit SARIMAX or BSTS on the hourly series of `splits` and return the statsmodels results,
+    for its coefficient table (.summary()) and, for BSTS, its components (.plot_components())."""
+    import warnings
+    fit_p = prep.passes[prep.passes["split"].isin(list(splits))]
+    enc = fit_encodings(fit_p, prep.cfg.te_smoothing)
+    m = make_ts(name, params, prep.cfg.timezone, prep.cfg.ts_maxiter)
+    series = hourly_series(fit_p, enc)
+    series = series.loc[series.first_valid_index():series.last_valid_index()]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = m._model(series).fit(disp=False, maxiter=prep.cfg.ts_maxiter)
+    res.aq_index = series.index                     # the model runs on positions; keep the hours for plots
+    return res
 
 
 def leave_one_corridor_out(prep: Prepared, h: int, name: str, params: dict) -> pd.DataFrame:

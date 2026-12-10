@@ -16,7 +16,7 @@ services:
       - key: MODEL_SOURCE
         value: registry
       - key: DEVICE_ID
-        value: AQ_Station
+        value: MOBILE_001
       # Where the station sits: UR College of Science and Technology, KN 3 Avenue, Kigali.
       # The device is indoors and its GPS never fixes, so the readings carry no position
       # and this is what places it on a road segment.
