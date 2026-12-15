@@ -8,7 +8,7 @@ from scripts.live_simulator import DeviceSimulator
 
 
 def _run(seed=3, n=240, corridor="C4"):
-    sim = DeviceSimulator(corridor, "DEMO_001", seed=seed)
+    sim = DeviceSimulator(corridor, "TEST_001", seed=seed)
     t0 = datetime(2027, 1, 20, 8, 0, tzinfo=timezone.utc)
     taken = [sim.reading(t0 + timedelta(seconds=30 * i)) for i in range(n)]
     return sim, taken, [r for r in taken if r is not None]

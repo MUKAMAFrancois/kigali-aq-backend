@@ -5,8 +5,11 @@
     python -m scripts.retrain --quick         # small search grids (faster)
 
 Steps
-  1. cutoff = now - LAG days (default 3): late uploads and 24 h targets have arrived by then
-  2. load every reading of the training devices (TRAIN_DEVICE_IDS) up to the cutoff
+  1. cutoff = now - LAG days (default 3): late uploads and 24 h targets have arrived by then,
+     or the end of the study window if that is earlier (RETRAIN_START / RETRAIN_END)
+  2. load every reading of the training devices (TRAIN_DEVICE_IDS) from the window's start up to
+     the cutoff. The study window is 1 Sept - 15 Nov 2026 (Kigali): August is the calibration
+     period and lives in its own table, and rows after 15 Nov are not part of the study
   3. split by time, chronologically: 70 / 15 / 15 of the passes (thesis), cut on whole days
   4. full retraining from scratch with the aqml pipeline; model chosen per horizon on validation
      (beat persistence on RMSE and MAE, then the lowest RMSE)
@@ -119,6 +122,15 @@ def summary_md(row, chal, champ, splits) -> str:
     return "\n".join(lines)
 
 
+def window(now, lag_days, start=None, end=None):
+    """(start, cutoff) in UTC. `start`/`end` are Kigali days, `end` inclusive; the cutoff is the
+    earlier of now - lag and the end of `end` (one second before the next local midnight)."""
+    cutoff = now - pd.Timedelta(days=lag_days)
+    if end:
+        cutoff = min(cutoff, (pd.Timestamp(end, tz=TZ) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)).tz_convert("UTC"))
+    return (pd.Timestamp(start, tz=TZ).tz_convert("UTC") if start else None), cutoff
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--lag-days", type=float, default=float(os.getenv("RETRAIN_LAG_DAYS", "3")))
@@ -129,15 +141,20 @@ def main(argv=None) -> int:
     ap.add_argument("--min-days", type=int, default=int(os.getenv("RETRAIN_MIN_DAYS", "21")),
                     help="days of data needed in all; split 70/15/15 (21 -> test of at least 3 days)")
     ap.add_argument("--horizons", help="comma-separated subset, e.g. 1,24 (default: 1,6,12,24)")
+    ap.add_argument("--start", default=os.getenv("RETRAIN_START") or None,
+                    help="first Kigali day of training data, e.g. 2026-09-01 (default: all)")
+    ap.add_argument("--end", default=os.getenv("RETRAIN_END") or None,
+                    help="last Kigali day of training data, inclusive, e.g. 2026-11-15 (default: none)")
     a = ap.parse_args(argv)
 
     store = make_store(settings)
     now = pd.Timestamp(a.now, tz="UTC") if a.now else pd.Timestamp(datetime.now(timezone.utc))
-    cutoff = now - pd.Timedelta(days=a.lag_days)
+    start, cutoff = window(now, a.lag_days, a.start, a.end)
     version = f"aqml-{now:%Y%m%d-%H%M}"
-    print(f"Retraining {version}: data up to {cutoff:%Y-%m-%d %H:%M} UTC from {settings.train_device_ids}", flush=True)
+    since = f"from {start:%Y-%m-%d %H:%M} " if start is not None else ""
+    print(f"Retraining {version}: data {since}up to {cutoff:%Y-%m-%d %H:%M} UTC from {settings.train_device_ids}", flush=True)
 
-    raw = store.fetch_readings(settings.train_device_ids, end=cutoff)
+    raw = store.fetch_readings(settings.train_device_ids, start=start, end=cutoff)
     if raw.empty:
         print("No training data: nothing to do."); return 0
     work = Path(tempfile.mkdtemp(prefix="aq-retrain-"))
@@ -169,7 +186,7 @@ def main(argv=None) -> int:
     metrics = metrics_table(results)
     finals = {r["horizon_h"]: fit_final(prep, r["horizon_h"], r["chosen"], r["params"][r["chosen"]],
                                         r["interval_q"].get(r["chosen"])) for r in results}
-    save_artifacts(out_dir, cfg, prep, results, finals, metrics, pd.DataFrame(), None, data_dir / "segments.csv")
+    save_artifacts(out_dir, cfg, prep, results, finals, metrics, pd.DataFrame(), data_dir / "segments.csv")
     card = json.loads((out_dir / "model_card.json").read_text())
     card["model_version"] = version
     (out_dir / "model_card.json").write_text(json.dumps(card, indent=2))

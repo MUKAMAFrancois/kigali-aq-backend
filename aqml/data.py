@@ -1,4 +1,4 @@
-"""Load the readings table (synthetic CSV or a Supabase export) and road segments."""
+"""Load the readings table (a Supabase export) and road segments."""
 from __future__ import annotations
 
 import numpy as np

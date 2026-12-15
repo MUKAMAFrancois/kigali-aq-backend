@@ -61,7 +61,7 @@ def file_sha256(path) -> str:
 
 
 def save_artifacts(out: Path, cfg, prep, results: list, finals: dict, metrics: pd.DataFrame,
-                   loco: pd.DataFrame, truth: dict | None, segments_src: Path) -> dict:
+                   loco: pd.DataFrame, segments_src: Path) -> dict:
     out = Path(out)
     (out / "models").mkdir(parents=True, exist_ok=True)
     data_hash = file_sha256(cfg.readings_file)
@@ -103,13 +103,14 @@ def save_artifacts(out: Path, cfg, prep, results: list, finals: dict, metrics: p
                   "estimated by maximum likelihood (statsmodels UnobservedComponents), not by MCMC.",
                   f"Intervals: {cfg.pi_level:.0%}. XGBoost and SVR empirical from validation residuals; GPR, "
                   "SARIMAX and BSTS model-based.",
-                  "Trained on SYNTHETIC data: performance is not evidence about real Kigali air quality."],
+                  "Trained on the device's readings as exported from Supabase (air_quality_readings). The "
+                  "readings are used as measured: no calibration was accepted against REMA Gikondo-Mburabuturo "
+                  "(calibration/results/calibration.json)."],
     }
     (out / "model_card.json").write_text(json.dumps(_clean(card), indent=2))
     metrics.to_csv(out / "metrics.csv", index=False)
     payload = {"models": metrics.to_dict(orient="records"),
                "leave_one_corridor_out": loco.to_dict(orient="records") if len(loco) else [],
-               "ground_truth_recovery": truth or {},
                "xgb_feature_importance": {str(r["horizon_h"]): r.get("xgb_importance", {}) for r in results},
                # test set: confusion matrix and per-class precision / recall / F1, per horizon and model
                "aqi_test": {str(r["horizon_h"]): r.get("aqi", {}) for r in results}}

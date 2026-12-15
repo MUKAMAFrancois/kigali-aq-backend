@@ -40,7 +40,7 @@ def sessionise(df: pd.DataFrame, gap_s: float, prefix: str) -> pd.Series:
 
     This replaces `boot_id`, which used to mark "the same continuous power-on" and
     was load-bearing in three places: the guard on the GPS-jump check, the pass
-    boundaries, and the grouping for the ground-truth residual.
+    and the pass boundaries.
 
     The label is built from the first timestamp of the stretch rather than a
     counter, so it is stable when earlier data is backfilled or a different date
@@ -159,7 +159,7 @@ def run_qc(df: pd.DataFrame, cfg: Config, bbox: tuple[float, float, float, float
     # scale for a pass, which covers a 250 m segment in only one to three readings, so
     # averaging across a two-sample hole would fabricate a pass that never happened.
     # 30 min matches the longest modelled outage and separates "lost data" from "not
-    # collecting" for the completeness statistics and the ground-truth residual.
+    # collecting" for the completeness statistics.
     df["session_id"] = sessionise(df, cfg.gap_break_s, "S")
     df["run_id"] = sessionise(df, cfg.idle_break_s, "R")
 

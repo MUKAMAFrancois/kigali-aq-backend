@@ -1,4 +1,4 @@
-"""Weekly retraining against the CSV store (synthetic MOBILE_001 data, Aug - 15 Nov 2026)."""
+"""Weekly retraining against the CSV store (MOBILE_001 study window, 1 Sept - 15 Nov 2026)."""
 import json
 
 from app.settings import settings
@@ -35,3 +35,14 @@ def test_not_enough_data_keeps_production():
     before = registry()
     assert retrain.main(["--now", "2026-08-10T02:00", "--quick", "--horizons", "1"]) == 0
     assert registry() == before
+
+
+def test_study_window_caps_the_cutoff_and_sets_the_start():
+    import pandas as pd
+    now = pd.Timestamp("2026-12-14T00:00", tz="UTC")
+    start, cutoff = retrain.window(now, 3, "2026-09-01", "2026-11-15")
+    assert start == pd.Timestamp("2026-08-31T22:00", tz="UTC")              # 1 Sept 00:00 Kigali
+    assert cutoff == pd.Timestamp("2026-11-15T21:59:59", tz="UTC")          # end of 15 Nov Kigali
+    early = pd.Timestamp("2026-10-10T00:00", tz="UTC")                       # inside the window: lag wins
+    assert retrain.window(early, 3, "2026-09-01", "2026-11-15")[1] == early - pd.Timedelta(days=3)
+    assert retrain.window(now, 3) == (None, now - pd.Timedelta(days=3))
