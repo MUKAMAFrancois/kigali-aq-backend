@@ -1,8 +1,8 @@
 {
-  "model_version": "aqml-20261207-ef8751af",
-  "trained_at_utc": "2026-12-07T15:31:28Z",
+  "model_version": "aqml-20261215-e018db53",
+  "trained_at_utc": "2026-12-15T15:01:45Z",
   "data_file": "air_quality_readings.csv",
-  "data_sha256": "ef8751af4381e6a85537af2e5935a90b529d8584b1e0e60d3f01c613b2cb865f",
+  "data_sha256": "e018db53cdf98ecc622342bc9b6fa89ac115c3ee97bd85f28bde7326edcdebde",
   "device_ids": [
     "MOBILE_001"
   ],
@@ -19,22 +19,22 @@
   },
   "splits": {
     "train": {
-      "from": "2026-08-01",
-      "to": "2026-10-15",
-      "days": 54,
-      "passes": 8613
+      "from": "2026-09-01",
+      "to": "2026-10-21",
+      "days": 39,
+      "passes": 6333
     },
     "val": {
-      "from": "2026-10-16",
-      "to": "2026-10-29",
-      "days": 12,
-      "passes": 1903
+      "from": "2026-10-22",
+      "to": "2026-11-02",
+      "days": 10,
+      "passes": 1503
     },
     "test": {
-      "from": "2026-10-30",
+      "from": "2026-11-03",
       "to": "2026-11-14",
-      "days": 12,
-      "passes": 1880
+      "days": 9,
+      "passes": 1482
     }
   },
   "pi_level": 0.95,
@@ -89,136 +89,116 @@
   ],
   "chosen": {
     "1": {
-      "model": "SARIMAX",
+      "model": "XGBoost",
       "params": {
-        "order": [
-          1,
-          0,
-          1
-        ],
-        "seasonal_order": [
-          1,
-          0,
-          1,
-          24
-        ]
+        "max_depth": 4,
+        "learning_rate": 0.05,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "min_child_weight": 5,
+        "n_trees": 619
       },
       "beats_persistence": true,
       "test": {
-        "n": 1880,
-        "RMSE": 11.732016532695697,
-        "MAE": 8.639135805989874,
-        "MAPE": 42.5478773328736,
-        "sMAPE": 31.88520036382418,
-        "MBE": -0.5286185768923946,
-        "R2": 0.42727337399863696,
-        "bias": -0.5286185768923946,
-        "AQI_accuracy": 0.6808510638297872,
-        "AQI_macro_F1": 0.4745810625947172,
-        "PI_coverage": 0.8797872340425532,
-        "PI_width": 41.27653159648141
+        "n": 1482,
+        "RMSE": 13.237392094736583,
+        "MAE": 9.995767373419387,
+        "MAPE": 56.41954300458916,
+        "sMAPE": 39.37639959331373,
+        "MBE": 1.4860170118856688,
+        "R2": 0.29923650588869144,
+        "bias": 1.4860170118856688,
+        "AQI_accuracy": 0.6464237516869096,
+        "AQI_macro_F1": 0.3657368002432698,
+        "PI_coverage": 0.8711201079622132,
+        "PI_width": 36.424291310769526
       },
-      "trained_rows_final": 12369
+      "trained_rows_final": 9288
     },
     "6": {
-      "model": "SARIMAX",
+      "model": "XGBoost",
       "params": {
-        "order": [
-          1,
-          0,
-          1
-        ],
-        "seasonal_order": [
-          1,
-          0,
-          1,
-          24
-        ]
+        "max_depth": 4,
+        "learning_rate": 0.05,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "min_child_weight": 5,
+        "n_trees": 373
       },
       "beats_persistence": true,
       "test": {
-        "n": 1880,
-        "RMSE": 13.776844465215756,
-        "MAE": 10.870199868616377,
-        "MAPE": 58.714842205454644,
-        "sMAPE": 40.823264251167544,
-        "MBE": -0.6154153793826262,
-        "R2": 0.21022832804218683,
-        "bias": -0.6154153793826262,
-        "AQI_accuracy": 0.6101063829787234,
-        "AQI_macro_F1": 0.28610075517096123,
-        "PI_coverage": 0.8521276595744681,
-        "PI_width": 54.81497337201705
+        "n": 1482,
+        "RMSE": 16.363496401486042,
+        "MAE": 13.556150349088698,
+        "MAPE": 73.1972446130538,
+        "sMAPE": 51.99325030793563,
+        "MBE": 0.9390248668949235,
+        "R2": -0.07082576984770617,
+        "bias": 0.9390248668949235,
+        "AQI_accuracy": 0.5445344129554656,
+        "AQI_macro_F1": 0.24162332709243467,
+        "PI_coverage": 0.8083670715249662,
+        "PI_width": 40.70365274876287
       },
-      "trained_rows_final": 12216
+      "trained_rows_final": 9206
     },
     "12": {
-      "model": "SARIMAX",
+      "model": "XGBoost",
       "params": {
-        "order": [
-          1,
-          0,
-          1
-        ],
-        "seasonal_order": [
-          1,
-          0,
-          1,
-          24
-        ]
+        "max_depth": 4,
+        "learning_rate": 0.05,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "min_child_weight": 5,
+        "n_trees": 812
       },
       "beats_persistence": true,
       "test": {
-        "n": 1880,
-        "RMSE": 13.925926732630252,
-        "MAE": 11.007467250482078,
-        "MAPE": 59.28553101798323,
-        "sMAPE": 41.27398336655066,
-        "MBE": -0.6324565330967246,
-        "R2": 0.1930432604056751,
-        "bias": -0.6324565330967246,
-        "AQI_accuracy": 0.6101063829787234,
-        "AQI_macro_F1": 0.28579894663933725,
-        "PI_coverage": 0.8526595744680852,
-        "PI_width": 55.65560146454794
+        "n": 1482,
+        "RMSE": 17.003090096701566,
+        "MAE": 13.969774935814977,
+        "MAPE": 75.80748338139074,
+        "sMAPE": 54.015809201159584,
+        "MBE": 0.38674952155178033,
+        "R2": -0.15617164907918402,
+        "bias": 0.38674952155178033,
+        "AQI_accuracy": 0.5708502024291497,
+        "AQI_macro_F1": 0.26935549074170523,
+        "PI_coverage": 0.7375168690958165,
+        "PI_width": 39.58511121684615
       },
-      "trained_rows_final": 12202
+      "trained_rows_final": 9206
     },
     "24": {
-      "model": "SARIMAX",
+      "model": "XGBoost",
       "params": {
-        "order": [
-          1,
-          0,
-          1
-        ],
-        "seasonal_order": [
-          1,
-          0,
-          1,
-          24
-        ]
+        "max_depth": 4,
+        "learning_rate": 0.05,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "min_child_weight": 5,
+        "n_trees": 279
       },
       "beats_persistence": true,
       "test": {
-        "n": 1880,
-        "RMSE": 14.517270484042388,
-        "MAE": 11.389564035707348,
-        "MAPE": 64.28900833205007,
-        "sMAPE": 42.222482170502126,
-        "MBE": 0.8321779540016225,
-        "R2": 0.12305576275580943,
-        "bias": 0.8321779540016225,
-        "AQI_accuracy": 0.6026595744680852,
-        "AQI_macro_F1": 0.29403056200044747,
-        "PI_coverage": 0.8654255319148936,
-        "PI_width": 61.117221310323735
+        "n": 1482,
+        "RMSE": 17.68878893213868,
+        "MAE": 14.314071018633443,
+        "MAPE": 89.57986305652828,
+        "sMAPE": 51.634617308655315,
+        "MBE": 7.922035865785685,
+        "R2": -0.2513039144607683,
+        "bias": 7.922035865785685,
+        "AQI_accuracy": 0.5377867746288799,
+        "AQI_macro_F1": 0.3294420324536808,
+        "PI_coverage": 0.8623481781376519,
+        "PI_width": 55.0989070948397
       },
-      "trained_rows_final": 12202
+      "trained_rows_final": 9047
     }
   },
   "qc": {
-    "rows_in": 26484,
+    "rows_in": 19846,
     "identity": {
       "rows_dropped_no_datetime": 0,
       "non_monotonic_rows": 0,
@@ -230,21 +210,21 @@
       "out_of_range": 0,
       "pm25_above_pm10": 0,
       "stuck": 0,
-      "valid_rows": 26442
+      "valid_rows": 19804
     },
     "gps": {
-      "missing": 319,
+      "missing": 234,
       "null_island": 0,
       "outside_study_area": 0,
       "frozen": 0,
       "jumps": 0,
-      "valid_rows": 26165
+      "valid_rows": 19612
     },
     "weather": {
       "temp_out_of_range": 0,
       "rh_out_of_range": 0,
       "pressure_out_of_range": 0,
-      "valid_rows": 26484
+      "valid_rows": 19846
     },
     "gases": {
       "so2_out_of_range": 0,
@@ -253,20 +233,20 @@
       "no2_out_of_range": 0
     },
     "coverage": {
-      "runs": 194,
-      "sessions": 435,
-      "observed_rows": 26484,
-      "expected_rows": 30049,
-      "completeness_pct": 88.14,
+      "runs": 140,
+      "sessions": 328,
+      "observed_rows": 19846,
+      "expected_rows": 22640,
+      "completeness_pct": 87.66,
       "gaps": {
-        "count": 668,
-        "missing_rows_total": 3565,
+        "count": 513,
+        "missing_rows_total": 2794,
         "longest_gap_s": 1800.0,
         "median_gap_s": 90.0,
         "by_bucket": {
-          "2_10_samples": 374,
-          "1_sample": 241,
-          "5_30_min": 53
+          "2_10_samples": 290,
+          "1_sample": 181,
+          "5_30_min": 42
         }
       }
     },
@@ -324,15 +304,15 @@
         ]
       }
     },
-    "rows_out": 26484,
-    "pm_valid_rows": 26442,
-    "pm_and_gps_valid_rows": 26123,
-    "on_route_rows": 25946,
-    "passes": 12396,
+    "rows_out": 19846,
+    "pm_valid_rows": 19804,
+    "pm_and_gps_valid_rows": 19570,
+    "on_route_rows": 19426,
+    "passes": 9318,
     "passes_by_split": {
-      "train": 8613,
-      "val": 1903,
-      "test": 1880
+      "train": 6333,
+      "val": 1503,
+      "test": 1482
     }
   },
   "candidates": [
@@ -348,6 +328,6 @@
     "XGBoost, SVR and GPR predict the ratio to the current 7-day level (robust to seasonal drift).",
     "SARIMAX and BSTS forecast an hourly city-level series (each pass divided by its segment's typical level), scaled back by the target segment's level. BSTS is a structural time-series model estimated by maximum likelihood (statsmodels UnobservedComponents), not by MCMC.",
     "Intervals: 95%. XGBoost and SVR empirical from validation residuals; GPR, SARIMAX and BSTS model-based.",
-    "Trained on SYNTHETIC data: performance is not evidence about real Kigali air quality."
+    "Trained on the device's readings as exported from Supabase (air_quality_readings). The readings are used as measured: no calibration was accepted against REMA Gikondo-Mburabuturo (calibration/results/calibration.json)."
   ]
 }

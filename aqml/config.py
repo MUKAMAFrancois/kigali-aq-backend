@@ -120,11 +120,3 @@ class Config:
     @property
     def segments_file(self) -> Path:
         return self.path("segments.csv")
-
-    @property
-    def truth_segments_file(self) -> Path | None:
-        return self.path("ground_truth_segments.csv", required=False)
-
-    @property
-    def truth_file(self) -> Path | None:
-        return self.path("ground_truth.csv", required=False)

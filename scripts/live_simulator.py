@@ -70,7 +70,7 @@ class Route:
 
 
 class DeviceSimulator:
-    def __init__(self, corridor="C4", device_id="DEMO_001", interval_s=30, seed=None, artifacts=ROOT / "artifacts"):
+    def __init__(self, corridor="C4", device_id="TEST_001", interval_s=30, seed=None, artifacts=ROOT / "artifacts"):
         self.rng = np.random.default_rng(seed)
         self.route = Route(corridor, artifacts)
         enc = json.loads((artifacts / "encodings.json").read_text())
@@ -229,7 +229,7 @@ class PrintSink:
 # def main(argv=None):
 #     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 #     ap.add_argument("--corridor", default=os.getenv("SIM_CORRIDOR", "C4"))
-#     ap.add_argument("--device-id", default=os.getenv("DEVICE_ID", "DEMO_001"))
+#     ap.add_argument("--device-id", default=os.getenv("DEVICE_ID", "TEST_001"))
 #     ap.add_argument("--interval", type=int, default=30, help="seconds between readings")
 #     ap.add_argument("--duration-min", type=float, default=0, help="0 = run until stopped (Ctrl+C)")
 #     ap.add_argument("--backfill-min", type=float, default=0, help="first insert readings for the past N minutes")

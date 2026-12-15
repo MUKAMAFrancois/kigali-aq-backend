@@ -1,5 +1,5 @@
 """Run the whole pipeline: prepare -> train/evaluate every horizon -> leave-one-corridor-out
--> ground-truth checks -> final models -> artifacts.
+-> final models -> artifacts.
 
     python -m aqml.pipeline --data-dir data --out artifacts          # full run
     python -m aqml.pipeline --data-dir data --out artifacts --quick  # 1 h and 24 h, small grids
@@ -15,7 +15,6 @@ from .config import Config
 from .evaluate import add_skill
 from .export import save_artifacts
 from .train import fit_final, leave_one_corridor_out, prepare, run_horizon
-from .truth import segment_recovery, sensor_vs_truth
 
 
 def metrics_table(results: list) -> pd.DataFrame:
@@ -48,16 +47,11 @@ def run_all(cfg: Config, log=print, with_loco=True) -> dict:
     metrics = metrics_table(results)
     loco = pd.concat([leave_one_corridor_out(prep, r["horizon_h"], r["chosen"], r["params"][r["chosen"]])
                       for r in results], ignore_index=True) if with_loco else pd.DataFrame()
-    truth = {}
-    if cfg.truth_segments_file is not None:
-        m, truth["segment_effects"] = segment_recovery(prep.passes, pd.read_csv(cfg.truth_segments_file))
-    if cfg.truth_file is not None:
-        truth["sensor_vs_true"] = sensor_vs_truth(prep.df, pd.read_csv(cfg.truth_file, usecols=["device_id", "datetime", "pm25_true"]))
     finals = {r["horizon_h"]: fit_final(prep, r["horizon_h"], r["chosen"], r["params"][r["chosen"]],
                                         r["interval_q"].get(r["chosen"])) for r in results}
-    card = save_artifacts(cfg.out_dir, cfg, prep, results, finals, metrics, loco, truth, cfg.segments_file)
+    card = save_artifacts(cfg.out_dir, cfg, prep, results, finals, metrics, loco, cfg.segments_file)
     log(f"Artifacts -> {cfg.out_dir} (model version {card['model_version']}, {time.time() - t0:.0f} s)")
-    return {"prep": prep, "results": results, "metrics": metrics, "loco": loco, "truth": truth, "card": card}
+    return {"prep": prep, "results": results, "metrics": metrics, "loco": loco, "card": card}
 
 
 def main(argv=None):

@@ -1,4 +1,4 @@
-"""Every endpoint against the CSV store: synthetic history + 70 minutes of simulated live data."""
+"""Every endpoint against the CSV store: the study-window history + 70 minutes of simulated live data."""
 import csv
 import io
 from datetime import datetime, timedelta, timezone
@@ -18,7 +18,7 @@ from scripts.live_simulator import DeviceSimulator
 def client():
     cache.clear()
     store = CsvStore(settings.csv_path, settings.local_state_dir)
-    sim = DeviceSimulator("C4", "DEMO_001", seed=1)
+    sim = DeviceSimulator("C4", "TEST_001", seed=1)
     now = datetime.now(timezone.utc).replace(microsecond=0)
     # last 70 minutes, one reading per 30 s; the simulator drops the ones that fall in a
     # dead zone, exactly as the device does, so the series has real gaps in it
@@ -89,7 +89,7 @@ def test_live_accuracy_uses_saved_forecasts(client):
     svc = main.STATE["svc"]
     now = pd.Timestamp.now(tz="UTC").floor("min") - pd.Timedelta(minutes=10)
     svc.store.insert_predictions([{"generated_at": now - pd.Timedelta(hours=1), "target_time": now, "horizon_h": 1,
-                                   "device_id": "DEMO_001", "predicted_pm25": 30.0, "model_version": "test"}])
+                                   "device_id": "TEST_001", "predicted_pm25": 30.0, "model_version": "test"}])
     live = client.get("/metrics/live").json()
     assert live["summary"]["n"] >= 1 and live["pairs"][-1]["observed"] > 0
 
@@ -100,9 +100,9 @@ def test_forecast_history_spans_past_and_future(client):
     svc = main.STATE["svc"]
     now = pd.Timestamp.now(tz="UTC").floor("min") - pd.Timedelta(minutes=12)
     svc.store.insert_predictions([
-        {"generated_at": now - pd.Timedelta(hours=6), "target_time": now, "horizon_h": 6, "device_id": "DEMO_001",
+        {"generated_at": now - pd.Timedelta(hours=6), "target_time": now, "horizon_h": 6, "device_id": "TEST_001",
          "predicted_pm25": 30.0, "lower": 10.0, "upper": 60.0, "model_version": "test"},
-        {"generated_at": now, "target_time": now + pd.Timedelta(hours=6), "horizon_h": 6, "device_id": "DEMO_001",
+        {"generated_at": now, "target_time": now + pd.Timedelta(hours=6), "horizon_h": 6, "device_id": "TEST_001",
          "predicted_pm25": 33.0, "lower": 12.0, "upper": 64.0, "model_version": "test"}])
     d = client.get("/forecast/history", params={"hours": 24, "ahead": 24}).json()
     assert d["observed"] and d["observed"][-1]["pm25"] > 0
@@ -165,9 +165,9 @@ def test_forecast_history_track_is_one_line_with_the_shortest_lead(client):
     target = now - pd.Timedelta(minutes=20)
     svc.store.insert_predictions([
         {"generated_at": target - pd.Timedelta(hours=6), "target_time": target, "horizon_h": 6,
-         "device_id": "DEMO_001", "predicted_pm25": 90.0, "lower": 40.0, "upper": 140.0, "model_version": "test"},
+         "device_id": "TEST_001", "predicted_pm25": 90.0, "lower": 40.0, "upper": 140.0, "model_version": "test"},
         {"generated_at": target - pd.Timedelta(hours=1), "target_time": target, "horizon_h": 1,
-         "device_id": "DEMO_001", "predicted_pm25": 30.0, "lower": 20.0, "upper": 40.0, "model_version": "test"}])
+         "device_id": "TEST_001", "predicted_pm25": 30.0, "lower": 20.0, "upper": 40.0, "model_version": "test"}])
     d = client.get("/forecast/history", params={"hours": 24, "ahead": 24}).json()
 
     times = [p["target_time"] for p in d["track"]]

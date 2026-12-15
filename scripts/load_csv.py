@@ -1,4 +1,4 @@
-"""Upload a air_quality_readings CSV (for example the synthetic dataset) into Supabase.
+"""Upload a air_quality_readings CSV (for example a Supabase export) into Supabase.
 Rows already present (same device_id, datetime) are skipped, so it is safe to rerun.
 
     python -m scripts.load_csv path/to/air_quality_readings.csv

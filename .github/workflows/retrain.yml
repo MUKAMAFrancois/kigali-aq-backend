@@ -25,6 +25,11 @@ jobs:
       SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
       TRAIN_DEVICE_IDS: MOBILE_001
       RETRAIN_LAG_DAYS: "3"
+      # study window (Kigali days, end inclusive): August is calibration data in its own table,
+      # rows after 15 Nov are not part of the study. A fixed window means later runs see no new
+      # test passes, so the production model is kept unless the window changes.
+      RETRAIN_START: "2026-09-01"
+      RETRAIN_END: "2026-11-15"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

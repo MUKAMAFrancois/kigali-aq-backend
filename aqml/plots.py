@@ -75,16 +75,6 @@ def error_by_age(preds: pd.DataFrame, chosen: dict, split="test"):
     return fig
 
 
-def truth_recovery(m: pd.DataFrame, summary: dict):
-    fig, ax = plt.subplots(figsize=(5.5, 5))
-    ax.scatter(m["true"], m["est"], s=12, alpha=0.6)
-    lim = np.abs(m[["true", "est"]].to_numpy()).max() * 1.05
-    ax.plot([-lim, lim], [-lim, lim], "k--", lw=1)
-    ax.set_xlabel("true segment effect (log, within corridor)"); ax.set_ylabel("estimated from data")
-    ax.set_title(f"Hidden road effects recovered (r = {summary['pearson_r']:.2f})")
-    return fig
-
-
 def importance(imp: dict, top=15, title="XGBoost feature importance"):
     s = pd.Series(imp).sort_values().tail(top)
     fig, ax = plt.subplots(figsize=(7, 5))
