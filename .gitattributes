@@ -1,0 +1,3 @@
+# model files are binary: never convert line endings
+*.joblib binary
+*.json text eol=lf
